@@ -16,7 +16,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install dependencies
         run: |
@@ -36,16 +36,26 @@ jobs:
               const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
               const userId = process.env.LINE_USER_ID;
 
-              if (!token || !userId) {
-                console.error('❌ Error: Secrets LINE_CHANNEL_ACCESS_TOKEN or LINE_USER_ID are missing!');
+              console.log('--- Debug Info ---');
+              console.log('Token length:', token ? token.length : 0);
+              console.log('User ID length:', userId ? userId.length : 0);
+              
+              if (!token || token.length < 10) {
+                console.error('❌ Error: LINE_CHANNEL_ACCESS_TOKEN is missing or too short!');
+                process.exit(1);
+              }
+              if (!userId || userId.length < 10) {
+                console.error('❌ Error: LINE_USER_ID is missing or too short!');
                 process.exit(1);
               }
 
-              // Load tasks from local tasks.json (synced from PC)
               const tasksPath = path.join(process.cwd(), 'tasks.json');
               let tasks = [];
               if (fs.existsSync(tasksPath)) {
                 tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'));
+                console.log('Total tasks found:', tasks.length);
+              } else {
+                console.log('⚠️ No tasks.json found, sending empty summary.');
               }
 
               const todayTasks = tasks.filter(t => !t.completed);
