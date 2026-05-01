@@ -14,13 +14,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/checkout@v4
+        uses: actions/setup-node@v4
         with:
           node-version: '20'
 
       - name: Install dependencies
         run: |
-          cd secretary-bot || cd .
           npm install
 
       - name: Send Notification
@@ -28,24 +27,32 @@ jobs:
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
         run: |
-          # We need to tell the app to use env vars instead of the config file
           node -e "
-            const { sendLineMessage } = require('./lib/line');
-            const { listTasks } = require('./lib/storage');
-            
-            // Mock config for GitHub Actions environment
-            process.env.LINE_CONFIG = JSON.stringify({
-              channelAccessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN,
-              userId: process.env.LINE_USER_ID
-            });
+            const { messagingApi } = require('@line/bot-sdk');
+            const fs = require('fs');
+            const path = require('path');
 
             async function run() {
-              const tasks = listTasks();
+              const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+              const userId = process.env.LINE_USER_ID;
+
+              if (!token || !userId) {
+                console.error('❌ Error: Secrets LINE_CHANNEL_ACCESS_TOKEN or LINE_USER_ID are missing!');
+                process.exit(1);
+              }
+
+              // Load tasks from local tasks.json (synced from PC)
+              const tasksPath = path.join(process.cwd(), 'tasks.json');
+              let tasks = [];
+              if (fs.existsSync(tasksPath)) {
+                tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'));
+              }
+
               const todayTasks = tasks.filter(t => !t.completed);
               
               let message = '\n[น้องวัวบน GitHub] รายการงานของคุณ:\n';
               if (todayTasks.length === 0) {
-                message += 'ไม่มีงานค้างครับ!';
+                message += 'วันนี้ไม่มีงานค้างครับ! พักผ่อนได้ 🐮';
               } else {
                 todayTasks.forEach((t, i) => {
                   const time = t.time ? ' [' + t.time + ']' : '';
@@ -53,17 +60,18 @@ jobs:
                 });
               }
               
-              // We need to slightly modify lib/line.js to accept env vars
-              // For now, let's just use the direct logic
-              const { messagingApi } = require('@line/bot-sdk');
               const client = new messagingApi.MessagingApiClient({
-                channelAccessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN
+                channelAccessToken: token
               });
+
               await client.pushMessage({
-                to: process.env.LINE_USER_ID,
+                to: userId,
                 messages: [{ type: 'text', text: message }]
               });
-              console.log('Sent successfully from GitHub Actions');
+              console.log('✅ Sent successfully from GitHub Actions');
             }
-            run().catch(err => { console.error(err); process.exit(1); });
+            run().catch(err => { 
+              console.error('❌ Failed to send message:', err.body || err.message);
+              process.exit(1); 
+            });
           "
