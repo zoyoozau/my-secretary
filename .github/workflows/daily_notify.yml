@@ -2,8 +2,8 @@ name: Daily Moo Notification
 
 on:
   schedule:
-    # 23:15 Thai Time (GMT+7) is 16:15 UTC
-    - cron: '15 16 * * *'
+    # 23:44 Thai Time (GMT+7) is 16:44 UTC
+    - cron: '44 16 * * *'
   workflow_dispatch: # Allow manual trigger from GitHub UI
 
 jobs:
