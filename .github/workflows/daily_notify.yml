@@ -36,29 +36,25 @@ jobs:
               const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
               const userId = process.env.LINE_USER_ID;
 
-              console.log('--- Debug Info ---');
-              console.log('Token length:', token ? token.length : 0);
-              console.log('User ID length:', userId ? userId.length : 0);
+              console.log('--- Checking Configuration ---');
+              if (!token) throw new Error('LINE_CHANNEL_ACCESS_TOKEN is EMPTY!');
+              if (!userId) throw new Error('LINE_USER_ID is EMPTY!');
               
-              if (!token || token.length < 10) {
-                console.error('❌ Error: LINE_CHANNEL_ACCESS_TOKEN is missing or too short!');
-                process.exit(1);
-              }
-              if (!userId || userId.length < 10) {
-                console.error('❌ Error: LINE_USER_ID is missing or too short!');
-                process.exit(1);
-              }
+              console.log('Token length:', token.length);
+              console.log('User ID length:', userId.length);
 
               const tasksPath = path.join(process.cwd(), 'tasks.json');
               let tasks = [];
               if (fs.existsSync(tasksPath)) {
-                tasks = JSON.parse(fs.readFileSync(tasksPath, 'utf8'));
-                console.log('Total tasks found:', tasks.length);
+                const content = fs.readFileSync(tasksPath, 'utf8');
+                tasks = JSON.parse(content);
+                console.log('Tasks File found. Total tasks:', tasks.length);
               } else {
-                console.log('⚠️ No tasks.json found, sending empty summary.');
+                console.log('⚠️ tasks.json NOT FOUND in repository!');
               }
 
               const todayTasks = tasks.filter(t => !t.completed);
+              console.log('Tasks to notify:', todayTasks.length);
               
               let message = '\n[น้องวัวบน GitHub] รายการงานของคุณ:\n';
               if (todayTasks.length === 0) {
@@ -70,18 +66,31 @@ jobs:
                 });
               }
               
+              console.log('Attempting to send message to:', userId);
+              
               const client = new messagingApi.MessagingApiClient({
                 channelAccessToken: token
               });
 
-              await client.pushMessage({
-                to: userId,
-                messages: [{ type: 'text', text: message }]
-              });
-              console.log('✅ Sent successfully from GitHub Actions');
+              try {
+                const response = await client.pushMessage({
+                  to: userId,
+                  messages: [{ type: 'text', text: message }]
+                });
+                console.log('✅ LINE Response:', JSON.stringify(response));
+                console.log('✅ Sent successfully!');
+              } catch (lineError) {
+                console.error('❌ LINE API Error Details:');
+                if (lineError.body) {
+                  console.error(JSON.stringify(lineError.body, null, 2));
+                } else {
+                  console.error(lineError.message);
+                }
+                process.exit(1);
+              }
             }
             run().catch(err => { 
-              console.error('❌ Failed to send message:', err.body || err.message);
+              console.error('❌ Fatal Error:', err.message);
               process.exit(1); 
             });
           "
