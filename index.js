@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 const { program } = require('commander');
 const { addTask, listTasks, updateTask, removeTask } = require('./lib/storage');
-const { saveConfig, sendLineMessage } = require('./lib/line');
+const { sendLineMessage } = require('./lib/line');
+const { getConfig, saveConfig } = require('./lib/config');
+const { getAuthUrl, setToken, listCalendars, listUpcomingEvents } = require('./lib/calendar');
 const { format, isToday, parseISO } = require('date-fns');
 
 program
@@ -70,9 +72,126 @@ program
     
     if (Object.keys(updates).length > 0) {
       saveConfig(updates);
-      console.log('LINE configuration updated.');
+      console.log('Configuration updated.');
     } else {
       console.log('Please provide --token or --user.');
+    }
+  });
+
+program
+  .command('google-config')
+  .description('Configure Google Calendar credentials')
+  .option('--id <id>', 'Google Client ID')
+  .option('--secret <secret>', 'Google Client Secret')
+  .action((options) => {
+    const updates = {};
+    if (options.id) updates.googleClientId = options.id;
+    if (options.secret) updates.googleClientSecret = options.secret;
+    
+    if (Object.keys(updates).length > 0) {
+      saveConfig(updates);
+      console.log('Google Calendar credentials updated.');
+    } else {
+      console.log('Please provide --id and --secret.');
+    }
+  });
+
+program
+  .command('google-auth')
+  .description('Get Google Calendar authorization URL')
+  .action(() => {
+    try {
+      const url = getAuthUrl();
+      console.log('Authorize this app by visiting this url:');
+      console.log(url);
+    } catch (error) {
+      console.error('Error:', error.message);
+    }
+  });
+
+program
+  .command('google-token <code>')
+  .description('Set Google Calendar authorization token')
+  .action(async (code) => {
+    try {
+      await setToken(code);
+      console.log('Google Calendar token saved successfully!');
+    } catch (error) {
+      console.error('Error:', error.message);
+    }
+  });
+
+program
+  .command('google-list')
+  .description('List upcoming Google Calendar events')
+  .action(async () => {
+    try {
+      const events = await listUpcomingEvents();
+      if (events.length === 0) {
+        console.log('No upcoming events found.');
+        return;
+      }
+      console.log('Upcoming events:');
+      events.forEach(event => {
+        const start = event.start.dateTime || event.start.date;
+        console.log(`${start} - ${event.summary}`);
+      });
+    } catch (error) {
+      console.error('Error:', error.message);
+    }
+  });
+
+program
+  .command('google-calendars')
+  .description('List all available Google Calendars')
+  .action(async () => {
+    try {
+      const calendars = await listCalendars();
+      console.log('Available Calendars:');
+      calendars.forEach(cal => {
+        console.log(`- ${cal.summary} (ID: ${cal.id})`);
+      });
+    } catch (error) {
+      console.error('Error:', error.message);
+    }
+  });
+
+program
+  .command('google-set-calendar <id>')
+  .description('Set the calendar ID to use for notifications')
+  .action((id) => {
+    saveConfig({ selectedCalendarId: id });
+    console.log(`Selected calendar updated to: ${id}`);
+  });
+
+program
+  .command('sync')
+  .description('Sync local tasks with GitHub (for automatic notifications)')
+  .action(async () => {
+    const { execSync } = require('child_process');
+    const fs = require('fs');
+    const path = require('path');
+    const os = require('os');
+
+    try {
+      console.log('Syncing tasks to GitHub...');
+      
+      const localTasksPath = path.join(os.homedir(), '.secretary_tasks.json');
+      const projectTasksPath = path.join(process.cwd(), 'tasks.json');
+      
+      if (fs.existsSync(localTasksPath)) {
+        fs.copyFileSync(localTasksPath, projectTasksPath);
+      } else {
+        fs.writeFileSync(projectTasksPath, '[]');
+      }
+
+      execSync('git add tasks.json', { stdio: 'inherit' });
+      execSync('git commit -m "Update tasks via moo sync" || echo "No changes to commit"', { stdio: 'inherit' });
+      execSync('git push origin main', { stdio: 'inherit' });
+
+      console.log('✅ Sync complete! GitHub Actions will use the updated tasks.');
+    } catch (error) {
+      console.error('❌ Sync failed:', error.message);
     }
   });
 
@@ -83,16 +202,38 @@ program
     const tasks = listTasks();
     const todayTasks = tasks.filter(t => !t.completed); 
     
+    let message = '\n[เลขา] รายการสิ่งที่ต้องทำวันนี้:\n';
+    
     if (todayTasks.length === 0) {
-      await sendLineMessage('\n[เลขา] วันนี้คุณไม่มีงานค้างครับ พักผ่อนได้!');
-      return;
+      message += '- ไม่มีงานค้าง\n';
+    } else {
+      todayTasks.forEach((t, i) => {
+        const time = t.time ? ` [${t.time}]` : '';
+        message += `${i + 1}. ${t.title}${time} (ความสำคัญ: ${t.priority})\n`;
+      });
     }
 
-    let message = '\n[เลขา] รายการสิ่งที่ต้องทำวันนี้:\n';
-    todayTasks.forEach((t, i) => {
-      const time = t.time ? ` [${t.time}]` : '';
-      message += `${i + 1}. ${t.title}${time} (ความสำคัญ: ${t.priority})\n`;
-    });
+    // Add Google Calendar events
+    try {
+      const config = getConfig();
+      if (config && config.googleTokens) {
+        const events = await listUpcomingEvents();
+        const todayEvents = events.filter(event => {
+          const start = event.start.dateTime || event.start.date;
+          return isToday(parseISO(start));
+        });
+
+        if (todayEvents.length > 0) {
+          message += '\n📅 ตารางงานจาก Google Calendar:\n';
+          todayEvents.forEach((event, i) => {
+            const start = event.start.dateTime ? format(parseISO(event.start.dateTime), 'HH:mm') : 'ทั้งวัน';
+            message += `${i + 1}. ${event.summary} [${start}]\n`;
+          });
+        }
+      }
+    } catch (error) {
+      console.error('Could not fetch Google Calendar events:', error.message);
+    }
 
     await sendLineMessage(message);
     console.log('Summary sent to LINE.');
