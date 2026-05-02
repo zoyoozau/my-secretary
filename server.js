@@ -87,7 +87,7 @@ async function replySummary(replyToken) {
   const taskList = todayTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}`).join('\n');
   
   if (genAI) {
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash-latest" });
     const prompt = `คุณคือเลขาส่วนตัวที่แสนดีและเก่งกาจ
 ข้อมูลงานวันนี้:
 งานในเครื่อง:
@@ -99,50 +99,49 @@ ${calendarData || 'ไม่มีนัดหมาย'}
 ภารกิจของคุณ:
 1. สรุปรายการทั้งหมดให้น่าอ่าน สไตล์เลขาส่วนตัวที่สุภาพและเป็นกันเอง
 2. สำหรับนัดหมายใน Calendar ให้ช่วยวิเคราะห์และ "เตรียมการประชุม" หรือเตรียมตัวสำหรับกิจกรรมนั้นๆ เช่น ต้องเตรียมเอกสารอะไร, ควรเตรียมหัวข้ออะไรไปคุย, หรือการเดินทาง
-if (genAI) {
-  const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
-  const prompt = `คุณคือเลขาส่วนตัวที่แสนดีและเก่งกาจ
-...
+3. ให้กำลังใจเจ้านายสำหรับวันเริ่มต้นวันใหม่
+
+ตอบเป็นภาษาไทยที่กระชับแต่ครบถ้วน`;
+
+    try {
+      const result = await model.generateContent(prompt);
+      const response = await result.response;
+      return client.replyMessage({
+        replyToken: replyToken,
+        messages: [{ type: 'text', text: response.text() }]
+      });
+    } catch (error) {
+      console.error('AI Error:', error.message);
+    }
+  }
+
+  // Fallback to basic message if AI fails or not configured
+  let fallbackMessage = `\n[เลขา] รายการสิ่งที่ต้องทำวันนี้:\n${taskList || '- ไม่มีงานค้าง'}\n`;
+  if (calendarData) fallbackMessage += `\n📅 Google Calendar:\n${calendarData}`;
+  
+  return client.replyMessage({
+    replyToken: replyToken,
+    messages: [{ type: 'text', text: fallbackMessage }]
+  });
+}
+
+async function replyWithAI(replyToken, userMessage) {
+  const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash-latest" });
   try {
-    const result = await model.generateContent(prompt);
+    const result = await model.generateContent(`คุณคือเลขาส่วนตัวที่สุภาพและเก่งกาจ ตอบคำถามต่อไปนี้จากเจ้านาย: ${userMessage}`);
     const response = await result.response;
     return client.replyMessage({
       replyToken: replyToken,
       messages: [{ type: 'text', text: response.text() }]
     });
   } catch (error) {
-    console.error('AI Error:', error.message);
+    console.error('AI Chat Error:', error.message);
+    return client.replyMessage({
+      replyToken: replyToken,
+      messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }]
+    });
   }
 }
-
-// Fallback to basic message if AI fails or not configured
-let fallbackMessage = `\n[เลขา] รายการสิ่งที่ต้องทำวันนี้:\n${taskList || '- ไม่มีงานค้าง'}\n`;
-if (calendarData) fallbackMessage += `\n📅 Google Calendar:\n${calendarData}`;
-
-return client.replyMessage({
-  replyToken: replyToken,
-  messages: [{ type: 'text', text: fallbackMessage }]
-});
-}
-
-async function replyWithAI(replyToken, userMessage) {
-const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
-try {
-  const result = await model.generateContent(`คุณคือเลขาส่วนตัวที่สุภาพและเก่งกาจ ตอบคำถามต่อไปนี้จากเจ้านาย: ${userMessage}`);
-  const response = await result.response;
-  return client.replyMessage({
-    replyToken: replyToken,
-    messages: [{ type: 'text', text: response.text() }]
-  });
-} catch (error) {
-  console.error('AI Chat Error:', error.message);
-  return client.replyMessage({
-    replyToken: replyToken,
-    messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }]
-  });
-}
-}
-
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
