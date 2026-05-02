@@ -65,16 +65,20 @@ program
   .description('Configure secretary settings')
   .option('--token <token>', 'LINE Channel Access Token')
   .option('--user <user>', 'LINE User ID')
+  .option('--secret <secret>', 'LINE Channel Secret')
+  .option('--gemini <key>', 'Gemini API Key')
   .action((options) => {
     const updates = {};
     if (options.token) updates.channelAccessToken = options.token;
     if (options.user) updates.userId = options.user;
+    if (options.secret) updates.channelSecret = options.secret;
+    if (options.gemini) updates.geminiApiKey = options.gemini;
     
     if (Object.keys(updates).length > 0) {
       saveConfig(updates);
       console.log('Configuration updated.');
     } else {
-      console.log('Please provide --token or --user.');
+      console.log('Please provide --token, --user, --secret, or --gemini.');
     }
   });
 
