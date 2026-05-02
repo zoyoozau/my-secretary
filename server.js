@@ -87,7 +87,8 @@ async function replySummary(replyToken) {
   const taskList = todayTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}`).join('\n');
   
   if (genAI) {
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash-latest" });
+    // Use gemini-1.5-flash with v1 API
+    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" }, { apiVersion: 'v1' });
     const prompt = `คุณคือเลขาส่วนตัวที่แสนดีและเก่งกาจ
 ข้อมูลงานวันนี้:
 งานในเครื่อง:
@@ -112,14 +113,15 @@ ${calendarData || 'ไม่มีนัดหมาย'}
       });
     } catch (error) {
       console.error('AI Error:', error.message);
-      return client.replyMessage({
-        replyToken: replyToken,
-        messages: [{ type: 'text', text: `ขออภัยค่ะเจ้านาย เลขามึน (Summary) เพราะ: ${error.message}` }]
-      });
+      // Fallback to basic message if AI fails
+      return sendBasicSummary(replyToken, taskList, calendarData);
     }
   }
 
-  // Fallback to basic message if AI fails or not configured
+  return sendBasicSummary(replyToken, taskList, calendarData);
+}
+
+async function sendBasicSummary(replyToken, taskList, calendarData) {
   let fallbackMessage = `\n[เลขา] รายการสิ่งที่ต้องทำวันนี้:\n${taskList || '- ไม่มีงานค้าง'}\n`;
   if (calendarData) fallbackMessage += `\n📅 Google Calendar:\n${calendarData}`;
   
@@ -130,7 +132,10 @@ ${calendarData || 'ไม่มีนัดหมาย'}
 }
 
 async function replyWithAI(replyToken, userMessage) {
-  const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash-latest" });
+  if (!genAI) return;
+  
+  // Use gemini-1.5-flash with v1 API
+  const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" }, { apiVersion: 'v1' });
   try {
     const result = await model.generateContent(`คุณคือเลขาส่วนตัวที่สุภาพและเก่งกาจ ตอบคำถามต่อไปนี้จากเจ้านาย: ${userMessage}`);
     const response = await result.response;
@@ -142,7 +147,7 @@ async function replyWithAI(replyToken, userMessage) {
     console.error('AI Chat Error:', error.message);
     return client.replyMessage({
       replyToken: replyToken,
-      messages: [{ type: 'text', text: `ขออภัยค่ะเจ้านาย เลขามึน (Chat) เพราะ: ${error.message}` }]
+      messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }]
     });
   }
 }
