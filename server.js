@@ -138,7 +138,7 @@ async function replyWithAI(replyToken, userMessage) {
     console.error('AI Chat Error:', error.message);
     return client.replyMessage({
       replyToken: replyToken,
-      messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะค' }]
+      messages: [{ type: 'text', text: `ขออภัยค่ะเจ้านาย เลขามึนเพราะ: ${error.message}` }]
     });
   }
 }
