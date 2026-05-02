@@ -1,3 +1,4 @@
+require('dotenv').config();
 const express = require('express');
 const { middleware, messagingApi } = require('@line/bot-sdk');
 const { GoogleGenerativeAI } = require('@google/generative-ai');

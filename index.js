@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+require('dotenv').config();
 const { program } = require('commander');
 const { addTask, listTasks, updateTask, removeTask } = require('./lib/storage');
 const { sendLineMessage } = require('./lib/line');
