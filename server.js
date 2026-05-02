@@ -4,7 +4,7 @@ const { middleware, messagingApi } = require('@line/bot-sdk');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { getConfig } = require('./lib/config');
 const { listTasks } = require('./lib/storage');
-const { listUpcomingEvents } = require('./lib/calendar');
+const { listUpcomingEvents, createEvent } = require('./lib/calendar');
 const { isToday, parseISO, format } = require('date-fns');
 
 const app = express();
@@ -48,7 +48,7 @@ async function handleEvent(event) {
     return replySummary(event.replyToken);
   }
 
-  // Fallback to AI for general chat
+  // Fallback to AI for general chat and tools
   if (genAI) {
     return replyWithAI(event.replyToken, userMessage);
   }
@@ -87,7 +87,6 @@ async function replySummary(replyToken) {
   const taskList = todayTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}`).join('\n');
   
   if (genAI) {
-    // Use the verified working model name: gemini-flash-latest
     const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
     const prompt = `คุณคือเลขาส่วนตัวผู้หญิงที่แสนดีและเก่งกาจ
 ข้อมูลงานวันนี้:
@@ -130,14 +129,68 @@ async function sendBasicSummary(replyToken, taskList, calendarData) {
   });
 }
 
+const calendarTools = {
+  create_calendar_event: async ({ summary, startTime, endTime }) => {
+    try {
+      const event = await createEvent(summary, startTime, endTime);
+      return { success: true, eventLink: event.htmlLink };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+};
+
 async function replyWithAI(replyToken, userMessage) {
   if (!genAI) return;
   
-  // Use the verified working model name: gemini-flash-latest
-  const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+  const model = genAI.getGenerativeModel({ 
+    model: "gemini-flash-latest",
+    tools: [
+      {
+        functionDeclarations: [
+          {
+            name: "create_calendar_event",
+            description: "สร้างนัดหมายใหม่ลงใน Google Calendar",
+            parameters: {
+              type: "OBJECT",
+              properties: {
+                summary: { type: "STRING", description: "หัวข้อนัดหมาย" },
+                startTime: { type: "STRING", description: "เวลาเริ่ม (ISO 8601 format, e.g., 2026-05-02T10:00:00Z)" },
+                endTime: { type: "STRING", description: "เวลาจบ (ISO 8601 format)" },
+              },
+              required: ["summary", "startTime", "endTime"],
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  const chat = model.startChat();
+  
   try {
-    const result = await model.generateContent(`คุณคือเลขาส่วนตัวผู้หญิงที่สุภาพและเก่งกาจ ตอบคำถามต่อไปนี้จากเจ้านายด้วยสำเนียงผู้หญิง (ลงท้ายด้วย ค่ะ/คะ): ${userMessage}`);
-    const response = await result.response;
+    const prompt = `คุณคือเลขาส่วนตัวผู้หญิงที่สุภาพและเก่งกาจ ตอบคำถามเจ้านายด้วยสำเนียงผู้หญิง (ลงท้ายด้วย ค่ะ/คะ)
+หากเจ้านายสั่งให้เพิ่มนัดหมาย ให้ใช้เครื่องมือ create_calendar_event
+วันนี้คือวันที่: ${format(new Date(), 'yyyy-MM-dd')} เวลาปัจจุบันคือ ${format(new Date(), 'HH:mm')}
+คำถามจากเจ้านาย: ${userMessage}`;
+
+    let result = await chat.sendMessage(prompt);
+    let response = await result.response;
+    const call = response.functionCalls()?.[0];
+
+    if (call) {
+      const toolResponse = await calendarTools[call.name](call.args);
+      result = await chat.sendMessage([
+        {
+          functionResponse: {
+            name: call.name,
+            response: toolResponse,
+          },
+        },
+      ]);
+      response = await result.response;
+    }
+
     return client.replyMessage({
       replyToken: replyToken,
       messages: [{ type: 'text', text: response.text() }]
