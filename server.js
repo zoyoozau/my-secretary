@@ -28,11 +28,11 @@ const client = new messagingApi.MessagingApiClient({
 });
 
 app.post('/webhook', middleware(lineConfig), (req, res) => {
-  console.log('Webhook received!');
+  console.log('--- Webhook Request Received ---');
   Promise.all(req.body.events.map(handleEvent))
     .then((result) => res.json(result))
     .catch((err) => {
-      console.error(err);
+      console.error('Webhook Error:', err);
       res.status(500).end();
     });
 });
@@ -43,13 +43,16 @@ async function handleEvent(event) {
   }
 
   const userMessage = event.message.text.trim();
+  console.log(`[USER]: ${userMessage}`);
 
   if (userMessage === 'วันนี้มีอะไร' || userMessage.toLowerCase() === 'today' || userMessage === 'ตารางวันนี้' || userMessage.includes('มีอะไรบ้าง')) {
+    console.log('[BOT]: Handling summary request');
     return replySummary(event.replyToken);
   }
 
   // Fallback to AI for general chat and tools
   if (genAI) {
+    console.log('[BOT]: Passing message to AI');
     return replyWithAI(event.replyToken, userMessage);
   }
 
@@ -112,7 +115,7 @@ ${calendarData || 'ไม่มีนัดหมาย'}
         messages: [{ type: 'text', text: response.text() }]
       });
     } catch (error) {
-      console.error('AI Error:', error.message);
+      console.error('AI Summary Error:', error.message);
     }
   }
 
@@ -131,10 +134,13 @@ async function sendBasicSummary(replyToken, taskList, calendarData) {
 
 const calendarTools = {
   create_calendar_event: async ({ summary, startTime, endTime }) => {
+    console.log(`[TOOL]: Creating event: "${summary}" from ${startTime} to ${endTime}`);
     try {
       const event = await createEvent(summary, startTime, endTime);
+      console.log('[TOOL]: Success! Event link:', event.htmlLink);
       return { success: true, eventLink: event.htmlLink };
     } catch (error) {
+      console.error('[TOOL]: Error creating event:', error.message);
       return { success: false, error: error.message };
     }
   }
@@ -170,7 +176,7 @@ async function replyWithAI(replyToken, userMessage) {
   
   try {
     const prompt = `คุณคือเลขาส่วนตัวผู้หญิงที่สุภาพและเก่งกาจ ตอบคำถามเจ้านายด้วยสำเนียงผู้หญิง (ลงท้ายด้วย ค่ะ/คะ)
-หากเจ้านายสั่งให้เพิ่มนัดหมาย ให้ใช้เครื่องมือ create_calendar_event
+หากเจ้านายสั่งให้เพิ่มนัดหมาย บันทึกงาน หรือจดตารางงาน ให้ใช้เครื่องมือ create_calendar_event ทันที
 วันนี้คือวันที่: ${format(new Date(), 'yyyy-MM-dd')} เวลาปัจจุบันคือ ${format(new Date(), 'HH:mm')}
 คำถามจากเจ้านาย: ${userMessage}`;
 
@@ -179,7 +185,10 @@ async function replyWithAI(replyToken, userMessage) {
     const call = response.functionCalls()?.[0];
 
     if (call) {
+      console.log(`[AI]: Decided to call function: ${call.name}`);
       const toolResponse = await calendarTools[call.name](call.args);
+      
+      console.log('[AI]: Sending tool response back to model');
       result = await chat.sendMessage([
         {
           functionResponse: {
@@ -191,6 +200,7 @@ async function replyWithAI(replyToken, userMessage) {
       response = await result.response;
     }
 
+    console.log(`[AI Response]: ${response.text()}`);
     return client.replyMessage({
       replyToken: replyToken,
       messages: [{ type: 'text', text: response.text() }]
