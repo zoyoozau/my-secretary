@@ -112,6 +112,10 @@ ${calendarData || 'ไม่มีนัดหมาย'}
       });
     } catch (error) {
       console.error('AI Error:', error.message);
+      return client.replyMessage({
+        replyToken: replyToken,
+        messages: [{ type: 'text', text: `ขออภัยค่ะเจ้านาย เลขามึน (Summary) เพราะ: ${error.message}` }]
+      });
     }
   }
 
@@ -138,7 +142,7 @@ async function replyWithAI(replyToken, userMessage) {
     console.error('AI Chat Error:', error.message);
     return client.replyMessage({
       replyToken: replyToken,
-      messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }]
+      messages: [{ type: 'text', text: `ขออภัยค่ะเจ้านาย เลขามึน (Chat) เพราะ: ${error.message}` }]
     });
   }
 }
