@@ -44,7 +44,7 @@ async function handleEvent(event) {
 
   const userMessage = event.message.text.trim();
 
-  if (userMessage === 'วันนี้มีอะไร' || userMessage.toLowerCase() === 'today' || userMessage === 'ตารางวันนี้') {
+  if (userMessage === 'วันนี้มีอะไร' || userMessage.toLowerCase() === 'today' || userMessage === 'ตารางวันนี้' || userMessage.includes('มีอะไรบ้าง')) {
     return replySummary(event.replyToken);
   }
 
@@ -55,7 +55,7 @@ async function handleEvent(event) {
 
   return client.replyMessage({
     replyToken: event.replyToken,
-    messages: [{ type: 'text', text: 'สวัสดีค่ะ! พิมพ์ "วันนี้มีอะไร" เพื่อดูตารางงานนะคะ (หรือใส่ Gemini API Key เพื่อคุยกับ AI ได้ค่ะ)' }]
+    messages: [{ type: 'text', text: 'สวัสดีค่ะ! พิมพ์ "วันนี้มีอะไร" เพื่อดูตารางงานนะคะ' }]
   });
 }
 
@@ -87,7 +87,8 @@ async function replySummary(replyToken) {
   const taskList = todayTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}`).join('\n');
   
   if (genAI) {
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    // Use the verified working model name: gemini-flash-latest
+    const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
     const prompt = `คุณคือเลขาส่วนตัวที่แสนดีและเก่งกาจ
 ข้อมูลงานวันนี้:
 งานในเครื่อง:
@@ -112,10 +113,6 @@ ${calendarData || 'ไม่มีนัดหมาย'}
       });
     } catch (error) {
       console.error('AI Error:', error.message);
-      return client.replyMessage({
-        replyToken: replyToken,
-        messages: [{ type: 'text', text: `ขออภัยค่ะเจ้านาย เลขามึน (Summary) เพราะ: ${error.message}` }]
-      });
     }
   }
 
@@ -135,7 +132,8 @@ async function sendBasicSummary(replyToken, taskList, calendarData) {
 async function replyWithAI(replyToken, userMessage) {
   if (!genAI) return;
   
-  const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+  // Use the verified working model name: gemini-flash-latest
+  const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
   try {
     const result = await model.generateContent(`คุณคือเลขาส่วนตัวที่สุภาพและเก่งกาจ ตอบคำถามต่อไปนี้จากเจ้านาย: ${userMessage}`);
     const response = await result.response;
@@ -147,7 +145,7 @@ async function replyWithAI(replyToken, userMessage) {
     console.error('AI Chat Error:', error.message);
     return client.replyMessage({
       replyToken: replyToken,
-      messages: [{ type: 'text', text: `ขออภัยค่ะเจ้านาย เลขามึน (Chat) เพราะ: ${error.message}` }]
+      messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }]
     });
   }
 }
