@@ -6,6 +6,7 @@ const { getConfig } = require('./lib/config');
 const { listTasks } = require('./lib/storage');
 const { listUpcomingEvents, createEvent } = require('./lib/calendar');
 const { isToday, parseISO, format } = require('date-fns');
+const { formatInTimeZone } = require('date-fns-tz');
 
 const app = express();
 const config = getConfig();
@@ -161,7 +162,7 @@ async function replyWithAI(replyToken, userMessage) {
               type: "OBJECT",
               properties: {
                 summary: { type: "STRING", description: "หัวข้อนัดหมาย" },
-                startTime: { type: "STRING", description: "เวลาเริ่ม (ISO 8601 format, e.g., 2026-05-02T10:00:00Z)" },
+                startTime: { type: "STRING", description: "เวลาเริ่ม (ISO 8601 format, e.g., 2026-05-02T10:00:00+07:00)" },
                 endTime: { type: "STRING", description: "เวลาจบ (ISO 8601 format)" },
               },
               required: ["summary", "startTime", "endTime"],
@@ -175,9 +176,22 @@ async function replyWithAI(replyToken, userMessage) {
   const chat = model.startChat();
   
   try {
+    const now = new Date();
+    const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
+    const bangkokDay = formatInTimeZone(now, 'Asia/Bangkok', 'EEEE');
+
     const prompt = `คุณคือเลขาส่วนตัวผู้หญิงที่สุภาพและเก่งกาจ ตอบคำถามเจ้านายด้วยสำเนียงผู้หญิง (ลงท้ายด้วย ค่ะ/คะ)
 หากเจ้านายสั่งให้เพิ่มนัดหมาย บันทึกงาน หรือจดตารางงาน ให้ใช้เครื่องมือ create_calendar_event ทันที
-วันนี้คือวันที่: ${format(new Date(), 'yyyy-MM-dd')} เวลาปัจจุบันคือ ${format(new Date(), 'HH:mm')}
+
+ข้อมูลเวลาปัจจุบันในประเทศไทย (GMT+7):
+- วันนี้คือวัน: ${bangkokDay}
+- วันที่: ${bangkokTime.split(' ')[0]}
+- เวลาปัจจุบัน: ${bangkokTime.split(' ')[1]}
+
+**ข้อกำหนดเรื่องเวลา (สำคัญมาก)**:
+- เจ้านายอยู่ในเขตเวลา Asia/Bangkok (GMT+7)
+- เมื่อใช้ create_calendar_event ให้ระบุเวลา startTime และ endTime เป็น ISO 8601 ที่มี offset +07:00 เสมอ (เช่น 2026-05-03T15:00:00+07:00)
+
 คำถามจากเจ้านาย: ${userMessage}`;
 
     let result = await chat.sendMessage(prompt);
@@ -185,7 +199,7 @@ async function replyWithAI(replyToken, userMessage) {
     const call = response.functionCalls()?.[0];
 
     if (call) {
-      console.log(`[AI]: Decided to call function: ${call.name}`);
+      console.log(`[AI]: Decided to call function: ${call.name} with args: ${JSON.stringify(call.args)}`);
       const toolResponse = await calendarTools[call.name](call.args);
       
       console.log('[AI]: Sending tool response back to model');
