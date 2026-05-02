@@ -89,7 +89,7 @@ async function replySummary(replyToken) {
   if (genAI) {
     // Use the verified working model name: gemini-flash-latest
     const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
-    const prompt = `คุณคือเลขาส่วนตัวที่แสนดีและเก่งกาจ
+    const prompt = `คุณคือเลขาส่วนตัวผู้หญิงที่แสนดีและเก่งกาจ
 ข้อมูลงานวันนี้:
 งานในเครื่อง:
 ${taskList || 'ไม่มีงานค้าง'}
@@ -98,9 +98,10 @@ ${taskList || 'ไม่มีงานค้าง'}
 ${calendarData || 'ไม่มีนัดหมาย'}
 
 ภารกิจของคุณ:
-1. สรุปรายการทั้งหมดให้น่าอ่าน สไตล์เลขาส่วนตัวที่สุภาพและเป็นกันเอง
+1. สรุปรายการทั้งหมดให้น่าอ่าน สไตล์เลขาส่วนตัวผู้หญิงที่สุภาพ อบอุ่น และเป็นกันเอง
 2. สำหรับนัดหมายใน Calendar ให้ช่วยวิเคราะห์และ "เตรียมการประชุม" หรือเตรียมตัวสำหรับกิจกรรมนั้นๆ เช่น ต้องเตรียมเอกสารอะไร, ควรเตรียมหัวข้ออะไรไปคุย, หรือการเดินทาง
 3. ให้กำลังใจเจ้านายสำหรับวันเริ่มต้นวันใหม่
+4. **สำคัญมาก**: ต้องพูดจาไพเราะแบบผู้หญิง ลงท้ายด้วย "ค่ะ" หรือ "คะ" (สำหรับคำถาม) ทุกครั้ง ห้ามใช้ "ครับ" โดยเด็ดขาด
 
 ตอบเป็นภาษาไทยที่กระชับแต่ครบถ้วน`;
 
@@ -120,7 +121,7 @@ ${calendarData || 'ไม่มีนัดหมาย'}
 }
 
 async function sendBasicSummary(replyToken, taskList, calendarData) {
-  let fallbackMessage = `\n[เลขา] รายการสิ่งที่ต้องทำวันนี้:\n${taskList || '- ไม่มีงานค้าง'}\n`;
+  let fallbackMessage = `\n[เลขา] รายการสิ่งที่ต้องทำวันนี้ค่ะ:\n${taskList || '- ไม่มีงานค้างนะคะ'}\n`;
   if (calendarData) fallbackMessage += `\n📅 Google Calendar:\n${calendarData}`;
   
   return client.replyMessage({
@@ -135,7 +136,7 @@ async function replyWithAI(replyToken, userMessage) {
   // Use the verified working model name: gemini-flash-latest
   const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
   try {
-    const result = await model.generateContent(`คุณคือเลขาส่วนตัวที่สุภาพและเก่งกาจ ตอบคำถามต่อไปนี้จากเจ้านาย: ${userMessage}`);
+    const result = await model.generateContent(`คุณคือเลขาส่วนตัวผู้หญิงที่สุภาพและเก่งกาจ ตอบคำถามต่อไปนี้จากเจ้านายด้วยสำเนียงผู้หญิง (ลงท้ายด้วย ค่ะ/คะ): ${userMessage}`);
     const response = await result.response;
     return client.replyMessage({
       replyToken: replyToken,
