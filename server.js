@@ -44,7 +44,7 @@ async function handleEvent(event) {
 
   const userMessage = event.message.text.trim();
 
-  if (userMessage === 'วันนี้มีอะไร' || userMessage.toLowerCase() === 'today') {
+  if (userMessage === 'วันนี้มีอะไร' || userMessage.toLowerCase() === 'today' || userMessage === 'ตารางวันนี้') {
     return replySummary(event.replyToken);
   }
 
@@ -87,8 +87,7 @@ async function replySummary(replyToken) {
   const taskList = todayTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}`).join('\n');
   
   if (genAI) {
-    // Use gemini-1.5-flash with v1 API
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" }, { apiVersion: 'v1' });
+    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
     const prompt = `คุณคือเลขาส่วนตัวที่แสนดีและเก่งกาจ
 ข้อมูลงานวันนี้:
 งานในเครื่อง:
@@ -113,8 +112,10 @@ ${calendarData || 'ไม่มีนัดหมาย'}
       });
     } catch (error) {
       console.error('AI Error:', error.message);
-      // Fallback to basic message if AI fails
-      return sendBasicSummary(replyToken, taskList, calendarData);
+      return client.replyMessage({
+        replyToken: replyToken,
+        messages: [{ type: 'text', text: `ขออภัยค่ะเจ้านาย เลขามึน (Summary) เพราะ: ${error.message}` }]
+      });
     }
   }
 
@@ -134,8 +135,7 @@ async function sendBasicSummary(replyToken, taskList, calendarData) {
 async function replyWithAI(replyToken, userMessage) {
   if (!genAI) return;
   
-  // Use gemini-1.5-flash with v1 API
-  const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" }, { apiVersion: 'v1' });
+  const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
   try {
     const result = await model.generateContent(`คุณคือเลขาส่วนตัวที่สุภาพและเก่งกาจ ตอบคำถามต่อไปนี้จากเจ้านาย: ${userMessage}`);
     const response = await result.response;
@@ -147,7 +147,7 @@ async function replyWithAI(replyToken, userMessage) {
     console.error('AI Chat Error:', error.message);
     return client.replyMessage({
       replyToken: replyToken,
-      messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }]
+      messages: [{ type: 'text', text: `ขออภัยค่ะเจ้านาย เลขามึน (Chat) เพราะ: ${error.message}` }]
     });
   }
 }
