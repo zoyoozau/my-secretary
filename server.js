@@ -109,22 +109,17 @@ async function replySummary(replyToken) {
   
   if (genAI) {
     const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
-    const prompt = `คุณคือเลขาส่วนตัวผู้หญิงที่แสนดีและเก่งกาจ
+    const prompt = `คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) ที่สุภาพและกระชับ
 ข้อมูลงานวันนี้:
-งานในเครื่อง:
-${taskList || 'ไม่มี'}
+งานในเครื่อง: ${taskList || 'ไม่มี'}
+งาน Notion: ${notionTaskList || 'ไม่มี'}
+ปฏิทิน: ${calendarData || 'ไม่มีนัด'}
 
-งานค้างใน Notion (งานออกแบบ/โปรเจค):
-${notionTaskList || 'ไม่มี'}
-
-ตารางนัดใน Google Calendar:
-${calendarData || 'ไม่มีนัดหมาย'}
-
-ภารกิจของคุณ:
-1. สรุปรายการทั้งหมดให้น่าอ่าน สไตล์เลขาส่วนตัวผู้หญิงที่สุภาพ อบอุ่น และเป็นกันเอง
-2. วิเคราะห์งานใน Notion และนัดหมายใน Calendar เพื่อแนะนำการเตรียมตัว
-3. ลงท้ายด้วย "ค่ะ" หรือ "คะ" ทุกครั้ง
-ตอบเป็นภาษาไทยที่กระชับแต่ครบถ้วน`;
+ภารกิจ:
+1. สรุปรายการแบบ "สั้น กระชับ ได้ใจความ" (ใช้ Bullet points)
+2. สำหรับ "ทุกรายการ" ให้เสนอ "ไอเดียเตรียมตัวสั้นๆ" (บรรทัดเดียวจบ)
+3. ลงท้าย "ค่ะ/คะ" เสมอ ห้ามใช้ "ครับ"
+ตอบเป็นภาษาไทย`;
 
     try {
       const result = await model.generateContent(prompt);
@@ -145,7 +140,6 @@ ${calendarData || 'ไม่มีนัดหมาย'}
 
 const tools = {
   create_calendar_event: async ({ summary, startTime, endTime }) => {
-    console.log(`[TOOL]: Creating event: "${summary}"`);
     try {
       const event = await createEvent(summary, startTime, endTime);
       return { success: true, eventLink: event.htmlLink };
@@ -154,7 +148,6 @@ const tools = {
     }
   },
   add_notion_task: async ({ title, description, priority }) => {
-    console.log(`[TOOL]: Adding Notion task: "${title}"`);
     try {
       const result = await addNotionTask(title, description, priority);
       return { success: true, url: result.url };
@@ -163,7 +156,6 @@ const tools = {
     }
   },
   list_pending_notion_tasks: async () => {
-    console.log(`[TOOL]: Listing pending Notion tasks`);
     try {
       const tasks = await listPendingNotionTasks();
       return { success: true, tasks };
@@ -220,11 +212,12 @@ async function replyWithAI(replyToken, userMessage) {
   try {
     const now = new Date();
     const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
-    const prompt = `คุณคือเลขาส่วนตัวผู้หญิงที่สุภาพ ตอบด้วยค่ะ/คะ
-ความสามารถ:
-1. เพิ่มนัดหมาย Google Calendar (ใช้ create_calendar_event)
-2. เพิ่มงานค้าง/โปรเจค/งานออกแบบ ลง Notion (ใช้ add_notion_task)
-3. ดูรายการงานค้างทั้งหมดใน Notion (ใช้ list_pending_notion_tasks) - ใช้ตัวนี้เมื่อเจ้านายถามว่า "มีงานอะไรค้างไหม" หรือ "ขอดูรายการงานใน Notion"
+    const prompt = `คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ เป็นกันเอง แต่ตอบสั้น กระชับ ได้ใจความ
+ความสามารถ: Google Calendar (อ่าน/เขียน), Notion (อ่าน/เขียน)
+เงื่อนไข:
+- ใช้ ค่ะ/คะ เสมอ
+- สำหรับทุกนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ (Meeting Prep)
+- ห้ามตอบยาวเกินความจำเป็น
 
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)
 คำถาม: ${userMessage}`;
@@ -234,7 +227,6 @@ async function replyWithAI(replyToken, userMessage) {
     let call = response.functionCalls()?.[0];
 
     if (call) {
-      console.log(`[AI]: Decided to call function: ${call.name}`);
       const toolResponse = await tools[call.name](call.args);
       result = await chat.sendMessage([{ functionResponse: { name: call.name, response: toolResponse } }]);
       response = await result.response;
@@ -247,24 +239,25 @@ async function replyWithAI(replyToken, userMessage) {
   }
 }
 
-// CRON jobs
+// CRON: 08:00 AM Summary
 cron.schedule('0 8 * * *', async () => {
-  console.log('[CRON]: Running morning summary');
   const { taskList, notionTaskList, calendarData } = await getDailySummaryData();
   const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
-  const prompt = `คุณคือเลขาส่วนตัวผู้หญิง ทักทายเจ้านายตอนเช้า 08:00 น. และสรุปงานวันนี้ให้ไพเราะ (ลงท้าย ค่ะ/คะ)
-งานในเครื่อง: ${taskList || 'ไม่มี'}
-งาน Notion: ${notionTaskList || 'ไม่มี'}
-นัดในปฏิทิน: ${calendarData || 'ไม่มี'}`;
+  const prompt = `คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงาน 08:00 น. แบบสั้น กระชับ สวยงาม (ใช้ Emoji)
+- สรุปงานวันนี้ (เครื่อง, Notion, Calendar)
+- ทุกรายการต้องมี "ไอเดียเตรียมตัวสั้นๆ" (1 บรรทัด)
+- ลงท้าย ค่ะ/คะ
+งาน: ${taskList}, Notion: ${notionTaskList}, ปฏิทิน: ${calendarData}`;
   try {
     const result = await model.generateContent(prompt);
     const response = await result.response;
     await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: response.text() }] });
   } catch (e) {
-    await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: `อรุณสวัสดิ์ค่ะ! สรุปงานวันนี้ค่ะ:\n${taskList}\n${notionTaskList}\n${calendarData}` }] });
+    await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: `อรุณสวัสดิ์ค่ะ! วันนี้มีรายการดังนี้ค่ะ:\n${taskList}\n${notionTaskList}\n${calendarData}` }] });
   }
 }, { timezone: "Asia/Bangkok" });
 
+// CRON: 15-min Reminder
 cron.schedule('* * * * *', async () => {
   try {
     const config = getConfig();
@@ -279,7 +272,7 @@ cron.schedule('* * * * *', async () => {
         let reminderText = `🔔 อีก 15 นาทีจะมีนัด: ${event.summary} นะคะ`;
         if (genAI) {
             const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
-            const prompt = `คุณคือเลขาส่วนตัว แจ้งเตือนเจ้านายอย่างไพเราะว่าอีก 15 นาทีจะมีนัดเรื่อง "${event.summary}" และช่วยเตือนสั้นๆ ว่าควรเตรียมตัวยังไงดี (ลงท้าย ค่ะ/คะ)`;
+            const prompt = `คุณคือเลขาส่วนตัว แจ้งเตือนสั้นๆ ว่าอีก 15 นาทีจะมีนัดเรื่อง "${event.summary}" พร้อมเสนอไอเดียเตรียมตัว 1 ประโยค (ลงท้าย ค่ะ/คะ)`;
             try {
                 const result = await model.generateContent(prompt);
                 const response = await result.response;
