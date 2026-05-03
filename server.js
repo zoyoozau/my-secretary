@@ -161,6 +161,15 @@ const tools = {
     } catch (error) {
       return { success: false, error: error.message };
     }
+  },
+  list_pending_notion_tasks: async () => {
+    console.log(`[TOOL]: Listing pending Notion tasks`);
+    try {
+      const tasks = await listPendingNotionTasks();
+      return { success: true, tasks };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
   }
 };
 
@@ -196,6 +205,11 @@ async function replyWithAI(replyToken, userMessage) {
               },
               required: ["title"],
             },
+          },
+          {
+            name: "list_pending_notion_tasks",
+            description: "ดูรายการงานค้างหรืองานทั้งหมดที่ยังทำไม่เสร็จใน Notion",
+            parameters: { type: "OBJECT", properties: {} },
           }
         ],
     }],
@@ -209,7 +223,8 @@ async function replyWithAI(replyToken, userMessage) {
     const prompt = `คุณคือเลขาส่วนตัวผู้หญิงที่สุภาพ ตอบด้วยค่ะ/คะ
 ความสามารถ:
 1. เพิ่มนัดหมาย Google Calendar (ใช้ create_calendar_event)
-2. เพิ่มงานค้าง/โปรเจค/งานออกแบบ ลง Notion (ใช้ add_notion_task) - ใช้ตัวนี้เมื่อเจ้านายสั่ง "จดลง Notion" หรือ "เพิ่มงานออกแบบ"
+2. เพิ่มงานค้าง/โปรเจค/งานออกแบบ ลง Notion (ใช้ add_notion_task)
+3. ดูรายการงานค้างทั้งหมดใน Notion (ใช้ list_pending_notion_tasks) - ใช้ตัวนี้เมื่อเจ้านายถามว่า "มีงานอะไรค้างไหม" หรือ "ขอดูรายการงานใน Notion"
 
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)
 คำถาม: ${userMessage}`;
@@ -219,6 +234,7 @@ async function replyWithAI(replyToken, userMessage) {
     let call = response.functionCalls()?.[0];
 
     if (call) {
+      console.log(`[AI]: Decided to call function: ${call.name}`);
       const toolResponse = await tools[call.name](call.args);
       result = await chat.sendMessage([{ functionResponse: { name: call.name, response: toolResponse } }]);
       response = await result.response;
@@ -231,9 +247,54 @@ async function replyWithAI(replyToken, userMessage) {
   }
 }
 
-// (Cron jobs remain the same...)
-cron.schedule('0 8 * * *', async () => { /* ... */ }, { timezone: "Asia/Bangkok" });
-cron.schedule('* * * * *', async () => { /* ... */ }, { timezone: "Asia/Bangkok" });
+// CRON jobs
+cron.schedule('0 8 * * *', async () => {
+  console.log('[CRON]: Running morning summary');
+  const { taskList, notionTaskList, calendarData } = await getDailySummaryData();
+  const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+  const prompt = `คุณคือเลขาส่วนตัวผู้หญิง ทักทายเจ้านายตอนเช้า 08:00 น. และสรุปงานวันนี้ให้ไพเราะ (ลงท้าย ค่ะ/คะ)
+งานในเครื่อง: ${taskList || 'ไม่มี'}
+งาน Notion: ${notionTaskList || 'ไม่มี'}
+นัดในปฏิทิน: ${calendarData || 'ไม่มี'}`;
+  try {
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+    await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: response.text() }] });
+  } catch (e) {
+    await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: `อรุณสวัสดิ์ค่ะ! สรุปงานวันนี้ค่ะ:\n${taskList}\n${notionTaskList}\n${calendarData}` }] });
+  }
+}, { timezone: "Asia/Bangkok" });
+
+cron.schedule('* * * * *', async () => {
+  try {
+    const config = getConfig();
+    if (!config || !config.googleTokens) return;
+    const events = await listUpcomingEvents();
+    const now = new Date();
+    for (const event of events) {
+      if (!event.start.dateTime) continue;
+      const startTime = parseISO(event.start.dateTime);
+      const diffMinutes = differenceInMinutes(startTime, now);
+      if (diffMinutes > 0 && diffMinutes <= 15 && !notifiedEvents.has(event.id)) {
+        let reminderText = `🔔 อีก 15 นาทีจะมีนัด: ${event.summary} นะคะ`;
+        if (genAI) {
+            const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+            const prompt = `คุณคือเลขาส่วนตัว แจ้งเตือนเจ้านายอย่างไพเราะว่าอีก 15 นาทีจะมีนัดเรื่อง "${event.summary}" และช่วยเตือนสั้นๆ ว่าควรเตรียมตัวยังไงดี (ลงท้าย ค่ะ/คะ)`;
+            try {
+                const result = await model.generateContent(prompt);
+                const response = await result.response;
+                reminderText = response.text();
+            } catch(e) {}
+        }
+        await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: reminderText }] });
+        notifiedEvents.add(event.id);
+        setTimeout(() => notifiedEvents.delete(event.id), 60 * 60 * 1000);
+      }
+    }
+  } catch (error) {
+    console.error('Reminder Cron Error:', error.message);
+  }
+}, { timezone: "Asia/Bangkok" });
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
