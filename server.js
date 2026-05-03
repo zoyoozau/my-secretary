@@ -2,17 +2,18 @@ require('dotenv').config();
 const express = require('express');
 const { middleware, messagingApi } = require('@line/bot-sdk');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
+const cron = require('node-cron');
 const { getConfig } = require('./lib/config');
 const { listTasks } = require('./lib/storage');
 const { listUpcomingEvents, createEvent } = require('./lib/calendar');
-const { isToday, parseISO, format } = require('date-fns');
-const { formatInTimeZone } = require('date-fns-tz');
+const { isToday, parseISO, format, addMinutes, isAfter, isBefore, differenceInMinutes } = require('date-fns');
+const { formatInTimeZone, toDate } = require('date-fns-tz');
 
 const app = express();
 const config = getConfig();
 
-if (!config || !config.channelAccessToken || !config.channelSecret) {
-  console.error('Missing LINE configuration. Please ensure channelAccessToken and channelSecret are set.');
+if (!config || !config.channelAccessToken || !config.channelSecret || !config.userId) {
+  console.error('Missing LINE configuration (Token, Secret, or User ID).');
   process.exit(1);
 }
 
@@ -27,6 +28,9 @@ const lineConfig = {
 const client = new messagingApi.MessagingApiClient({
   channelAccessToken: config.channelAccessToken
 });
+
+// State to prevent duplicate notifications
+const notifiedEvents = new Set();
 
 app.post('/webhook', middleware(lineConfig), (req, res) => {
   console.log('--- Webhook Request Received ---');
@@ -47,13 +51,10 @@ async function handleEvent(event) {
   console.log(`[USER]: ${userMessage}`);
 
   if (userMessage === 'วันนี้มีอะไร' || userMessage.toLowerCase() === 'today' || userMessage === 'ตารางวันนี้' || userMessage.includes('มีอะไรบ้าง')) {
-    console.log('[BOT]: Handling summary request');
     return replySummary(event.replyToken);
   }
 
-  // Fallback to AI for general chat and tools
   if (genAI) {
-    console.log('[BOT]: Passing message to AI');
     return replyWithAI(event.replyToken, userMessage);
   }
 
@@ -63,7 +64,7 @@ async function handleEvent(event) {
   });
 }
 
-async function replySummary(replyToken) {
+async function getDailySummaryData() {
   const tasks = listTasks();
   const todayTasks = tasks.filter(t => !t.completed);
   
@@ -79,16 +80,21 @@ async function replySummary(replyToken) {
 
       if (todayEvents.length > 0) {
         todayEvents.forEach((event) => {
-          const start = event.start.dateTime ? format(parseISO(event.start.dateTime), 'HH:mm') : 'ทั้งวัน';
+          const start = event.start.dateTime ? formatInTimeZone(parseISO(event.start.dateTime), 'Asia/Bangkok', 'HH:mm') : 'ทั้งวัน';
           calendarData += `- ${event.summary} [${start}]\n`;
         });
       }
     }
   } catch (error) {
-    console.error('Calendar error:', error.message);
+    console.error('Calendar error in summary:', error.message);
   }
 
   const taskList = todayTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}`).join('\n');
+  return { taskList, calendarData };
+}
+
+async function replySummary(replyToken) {
+  const { taskList, calendarData } = await getDailySummaryData();
   
   if (genAI) {
     const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
@@ -102,10 +108,8 @@ ${calendarData || 'ไม่มีนัดหมาย'}
 
 ภารกิจของคุณ:
 1. สรุปรายการทั้งหมดให้น่าอ่าน สไตล์เลขาส่วนตัวผู้หญิงที่สุภาพ อบอุ่น และเป็นกันเอง
-2. สำหรับนัดหมายใน Calendar ให้ช่วยวิเคราะห์และ "เตรียมการประชุม" หรือเตรียมตัวสำหรับกิจกรรมนั้นๆ เช่น ต้องเตรียมเอกสารอะไร, ควรเตรียมหัวข้ออะไรไปคุย, หรือการเดินทาง
-3. ให้กำลังใจเจ้านายสำหรับวันเริ่มต้นวันใหม่
-4. **สำคัญมาก**: ต้องพูดจาไพเราะแบบผู้หญิง ลงท้ายด้วย "ค่ะ" หรือ "คะ" (สำหรับคำถาม) ทุกครั้ง ห้ามใช้ "ครับ" โดยเด็ดขาด
-
+2. วิเคราะห์นัดหมายและ "เตรียมการประชุม" หรือกิจกรรมนั้นๆ ให้เจ้านาย
+3. ลงท้ายด้วย "ค่ะ" หรือ "คะ" ทุกครั้ง ห้ามใช้ "ครับ"
 ตอบเป็นภาษาไทยที่กระชับแต่ครบถ้วน`;
 
     try {
@@ -120,113 +124,88 @@ ${calendarData || 'ไม่มีนัดหมาย'}
     }
   }
 
-  return sendBasicSummary(replyToken, taskList, calendarData);
+  let msg = `\n[เลขา] รายการสรุปวันนี้ค่ะ:\n${taskList || '- ไม่มีงานค้างนะคะ'}\n`;
+  if (calendarData) msg += `\n📅 Google Calendar:\n${calendarData}`;
+  return client.replyMessage({ replyToken, messages: [{ type: 'text', text: msg }] });
 }
 
-async function sendBasicSummary(replyToken, taskList, calendarData) {
-  let fallbackMessage = `\n[เลขา] รายการสิ่งที่ต้องทำวันนี้ค่ะ:\n${taskList || '- ไม่มีงานค้างนะคะ'}\n`;
-  if (calendarData) fallbackMessage += `\n📅 Google Calendar:\n${calendarData}`;
+// CRON: Morning Summary at 08:00 AM (Asia/Bangkok)
+cron.schedule('0 8 * * *', async () => {
+  console.log('[CRON]: Running morning summary at 08:00');
+  const { taskList, calendarData } = await getDailySummaryData();
   
-  return client.replyMessage({
-    replyToken: replyToken,
-    messages: [{ type: 'text', text: fallbackMessage }]
-  });
-}
-
-const calendarTools = {
-  create_calendar_event: async ({ summary, startTime, endTime }) => {
-    console.log(`[TOOL]: Creating event: "${summary}" from ${startTime} to ${endTime}`);
+  let finalMessage = '';
+  if (genAI) {
+    const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+    const prompt = `คุณคือเลขาส่วนตัวผู้หญิง ทักทายเจ้านายตอนเช้า 08:00 น. และสรุปงานวันนี้ให้ไพเราะ (ลงท้าย ค่ะ/คะ)
+งานในเครื่อง: ${taskList || 'ไม่มี'}
+นัดในปฏิทิน: ${calendarData || 'ไม่มี'}`;
     try {
-      const event = await createEvent(summary, startTime, endTime);
-      console.log('[TOOL]: Success! Event link:', event.htmlLink);
-      return { success: true, eventLink: event.htmlLink };
-    } catch (error) {
-      console.error('[TOOL]: Error creating event:', error.message);
-      return { success: false, error: error.message };
+      const result = await model.generateContent(prompt);
+      const response = await result.response;
+      finalMessage = response.text();
+    } catch (e) {
+      finalMessage = `อรุณสวัสดิ์ค่ะเจ้านาย! วันนี้มีรายการดังนี้ค่ะ:\n${taskList}\n${calendarData}`;
     }
+  } else {
+    finalMessage = `อรุณสวัสดิ์ค่ะเจ้านาย! สรุปงานวันนี้ค่ะ:\n${taskList}\n${calendarData}`;
   }
-};
 
-async function replyWithAI(replyToken, userMessage) {
-  if (!genAI) return;
-  
-  const model = genAI.getGenerativeModel({ 
-    model: "gemini-flash-latest",
-    tools: [
-      {
-        functionDeclarations: [
-          {
-            name: "create_calendar_event",
-            description: "สร้างนัดหมายใหม่ลงใน Google Calendar",
-            parameters: {
-              type: "OBJECT",
-              properties: {
-                summary: { type: "STRING", description: "หัวข้อนัดหมาย" },
-                startTime: { type: "STRING", description: "เวลาเริ่ม (ISO 8601 format, e.g., 2026-05-02T10:00:00+07:00)" },
-                endTime: { type: "STRING", description: "เวลาจบ (ISO 8601 format)" },
-              },
-              required: ["summary", "startTime", "endTime"],
-            },
-          },
-        ],
-      },
-    ],
+  await client.pushMessage({
+    to: config.userId,
+    messages: [{ type: 'text', text: finalMessage }]
   });
+}, {
+  timezone: "Asia/Bangkok"
+});
 
-  const chat = model.startChat();
-  
+// CRON: Pre-event Reminder (every 1 minute)
+cron.schedule('* * * * *', async () => {
   try {
+    const config = getConfig();
+    if (!config || !config.googleTokens) return;
+
+    const events = await listUpcomingEvents();
     const now = new Date();
-    const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
-    const bangkokDay = formatInTimeZone(now, 'Asia/Bangkok', 'EEEE');
 
-    const prompt = `คุณคือเลขาส่วนตัวผู้หญิงที่สุภาพและเก่งกาจ ตอบคำถามเจ้านายด้วยสำเนียงผู้หญิง (ลงท้ายด้วย ค่ะ/คะ)
-หากเจ้านายสั่งให้เพิ่มนัดหมาย บันทึกงาน หรือจดตารางงาน ให้ใช้เครื่องมือ create_calendar_event ทันที
+    for (const event of events) {
+      if (!event.start.dateTime) continue; // Skip all-day events
 
-ข้อมูลเวลาปัจจุบันในประเทศไทย (GMT+7):
-- วันนี้คือวัน: ${bangkokDay}
-- วันที่: ${bangkokTime.split(' ')[0]}
-- เวลาปัจจุบัน: ${bangkokTime.split(' ')[1]}
+      const startTime = parseISO(event.start.dateTime);
+      const diffMinutes = differenceInMinutes(startTime, now);
 
-**ข้อกำหนดเรื่องเวลา (สำคัญมาก)**:
-- เจ้านายอยู่ในเขตเวลา Asia/Bangkok (GMT+7)
-- เมื่อใช้ create_calendar_event ให้ระบุเวลา startTime และ endTime เป็น ISO 8601 ที่มี offset +07:00 เสมอ (เช่น 2026-05-03T15:00:00+07:00)
+      // Notify if event starts in 14-16 minutes and hasn't been notified yet
+      if (diffMinutes > 0 && diffMinutes <= 15 && !notifiedEvents.has(event.id)) {
+        console.log(`[CRON]: Sending reminder for event: ${event.summary}`);
+        
+        let reminderText = `🔔 อีก 15 นาทีจะมีนัด: ${event.summary} นะคะ`;
+        if (genAI) {
+            const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+            const prompt = `คุณคือเลขาส่วนตัว แจ้งเตือนเจ้านายอย่างไพเราะว่าอีก 15 นาทีจะมีนัดเรื่อง "${event.summary}" และช่วยเตือนสั้นๆ ว่าควรเตรียมตัวยังไงดี (ลงท้าย ค่ะ/คะ)`;
+            try {
+                const result = await model.generateContent(prompt);
+                const response = await result.response;
+                reminderText = response.text();
+            } catch(e) {}
+        }
 
-คำถามจากเจ้านาย: ${userMessage}`;
-
-    let result = await chat.sendMessage(prompt);
-    let response = await result.response;
-    const call = response.functionCalls()?.[0];
-
-    if (call) {
-      console.log(`[AI]: Decided to call function: ${call.name} with args: ${JSON.stringify(call.args)}`);
-      const toolResponse = await calendarTools[call.name](call.args);
-      
-      console.log('[AI]: Sending tool response back to model');
-      result = await chat.sendMessage([
-        {
-          functionResponse: {
-            name: call.name,
-            response: toolResponse,
-          },
-        },
-      ]);
-      response = await result.response;
+        await client.pushMessage({
+          to: config.userId,
+          messages: [{ type: 'text', text: reminderText }]
+        });
+        
+        notifiedEvents.add(event.id);
+        
+        // Clean up old events from Set after 1 hour
+        setTimeout(() => notifiedEvents.delete(event.id), 60 * 60 * 1000);
+      }
     }
-
-    console.log(`[AI Response]: ${response.text()}`);
-    return client.replyMessage({
-      replyToken: replyToken,
-      messages: [{ type: 'text', text: response.text() }]
-    });
   } catch (error) {
-    console.error('AI Chat Error:', error.message);
-    return client.replyMessage({
-      replyToken: replyToken,
-      messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }]
-    });
+    console.error('Reminder Cron Error:', error.message);
   }
-}
+}, {
+  timezone: "Asia/Bangkok"
+});
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
