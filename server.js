@@ -9,6 +9,7 @@ const { listUpcomingEvents, createEvent } = require('./lib/calendar');
 const { addNotionTask, listPendingNotionTasks, updateNotionTask, deleteNotionTask } = require('./lib/notion');
 const { isToday, parseISO, format, differenceInMinutes } = require('date-fns');
 const { formatInTimeZone } = require('date-fns-tz');
+const axios = require('axios');
 
 const app = express();
 const config = getConfig();
@@ -20,6 +21,29 @@ if (!config || !config.channelAccessToken || !config.channelSecret || !config.us
 
 // Initialize AI
 const genAI = config.geminiApiKey ? new GoogleGenerativeAI(config.geminiApiKey) : null;
+
+async function callGroq(prompt, systemInstruction = "") {
+  if (!config.groqApiKey) return null;
+  try {
+    const response = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+      model: "llama-3.1-70b-versatile",
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: prompt }
+      ],
+      temperature: 0.7,
+    }, {
+      headers: {
+        'Authorization': `Bearer ${config.groqApiKey}`,
+        'Content-Type': 'application/json'
+      }
+    });
+    return response.data.choices[0].message.content;
+  } catch (error) {
+    console.error('Groq AI Error:', error.response ? error.response.data : error.message);
+    return null;
+  }
+}
 
 const lineConfig = {
   channelAccessToken: config.channelAccessToken,
@@ -111,13 +135,8 @@ async function replySummary(replyToken) {
   const data = await getDailySummaryData();
   const { taskList, notionTaskList, calendarData } = data;
   
-  if (genAI) {
-    const model = genAI.getGenerativeModel({ 
-      model: "gemini-flash-latest",
-      systemInstruction: "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ"
-    });
-    
-    const prompt = `ข้อมูลงานวันนี้:
+  const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ";
+  const prompt = `ข้อมูลงานวันนี้:
 งานในเครื่อง: ${taskList || 'ไม่มี'}
 งาน Notion: ${notionTaskList || 'ไม่มี'}
 ปฏิทิน: ${calendarData || 'ไม่มีนัด'}
@@ -127,16 +146,31 @@ async function replySummary(replyToken) {
 2. สำหรับ "ทุกรายการ" ให้เสนอ "ไอเดียเตรียมตัวสั้นๆ" (บรรทัดเดียวจบ)
 3. ใช้ Emoji ให้สวยงาม`;
 
+  let responseText = "";
+
+  if (genAI) {
     try {
+      const model = genAI.getGenerativeModel({ 
+        model: "gemini-1.5-flash-8b",
+        systemInstruction: systemInstruction
+      });
       const result = await model.generateContent(prompt);
       const response = await result.response;
-      return client.replyMessage({
-        replyToken: replyToken,
-        messages: [{ type: 'text', text: response.text() }]
-      });
+      responseText = response.text();
     } catch (error) {
-      console.error('AI Summary Error:', error.message);
+      console.error('Gemini Summary Error:', error.message);
+      // Fallback to Groq
+      responseText = await callGroq(prompt, systemInstruction);
     }
+  } else {
+    responseText = await callGroq(prompt, systemInstruction);
+  }
+
+  if (responseText) {
+    return client.replyMessage({
+      replyToken: replyToken,
+      messages: [{ type: 'text', text: responseText }]
+    });
   }
 
   let msg = `\n[เลขาหมู] รายการสรุปวันนี้ค่ะ:\n${taskList || notionTaskList ? (taskList + '\n' + notionTaskList) : '- ไม่มีงานค้างนะคะ'}\n`;
@@ -205,112 +239,124 @@ const tools = {
 };
 
 async function replyWithAI(replyToken, userMessage) {
-  if (!genAI) return;
+  const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' ความสามารถ: จัดการ Google Calendar และ Notion ได้ผ่านเครื่องมือที่กำหนดให้ หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ";
   
-  const model = genAI.getGenerativeModel({ 
-    model: "gemini-flash-latest",
-    systemInstruction: "คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' ความสามารถ: จัดการ Google Calendar และ Notion ได้ผ่านเครื่องมือที่กำหนดให้ หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ",
-    tools: [{
-        functionDeclarations: [
-          {
-            name: "list_calendar_events",
-            description: "ดูรายการนัดหมายที่กำลังจะมาถึงใน Google Calendar",
-            parameters: { type: "OBJECT", properties: {} },
-          },
-          {
-            name: "create_calendar_event",
-            description: "สร้างนัดหมายใหม่ลงใน Google Calendar",
-            parameters: {
-              type: "OBJECT",
-              properties: {
-                summary: { type: "STRING", description: "หัวข้อนัดหมาย" },
-                startTime: { type: "STRING", description: "เวลาเริ่ม (ISO 8601 with +07:00 เช่น 2024-05-04T10:00:00+07:00)" },
-                endTime: { type: "STRING", description: "เวลาจบ (ISO 8601 with +07:00)" },
-              },
-              required: ["summary", "startTime", "endTime"],
+  if (genAI) {
+    const model = genAI.getGenerativeModel({ 
+      model: "gemini-1.5-flash-8b",
+      systemInstruction: systemInstruction,
+      tools: [{
+          functionDeclarations: [
+            {
+              name: "list_calendar_events",
+              description: "ดูรายการนัดหมายที่กำลังจะมาถึงใน Google Calendar",
+              parameters: { type: "OBJECT", properties: {} },
             },
-          },
-          {
-            name: "add_notion_task",
-            description: "เพิ่มงานใหม่หรือโปรเจคใหม่ลงใน Notion",
-            parameters: {
-              type: "OBJECT",
-              properties: {
-                title: { type: "STRING", description: "ชื่อหัวข้องาน" },
-                description: { type: "STRING", description: "รายละเอียดงาน" },
-                priority: { type: "STRING", enum: ["Low", "Medium", "High"], description: "ระดับความสำคัญ" },
+            {
+              name: "create_calendar_event",
+              description: "สร้างนัดหมายใหม่ลงใน Google Calendar",
+              parameters: {
+                type: "OBJECT",
+                properties: {
+                  summary: { type: "STRING", description: "หัวข้อนัดหมาย" },
+                  startTime: { type: "STRING", description: "เวลาเริ่ม (ISO 8601 with +07:00 เช่น 2024-05-04T10:00:00+07:00)" },
+                  endTime: { type: "STRING", description: "เวลาจบ (ISO 8601 with +07:00)" },
+                },
+                required: ["summary", "startTime", "endTime"],
               },
-              required: ["title"],
             },
-          },
-          {
-            name: "list_pending_notion_tasks",
-            description: "ดูรายการงานค้างหรืองานทั้งหมดที่ยังทำไม่เสร็จใน Notion",
-            parameters: { type: "OBJECT", properties: {} },
-          },
-          {
-            name: "update_notion_task",
-            description: "อัปเดตสถานะงานใน Notion (เช่น เปลี่ยนเป็น Done)",
-            parameters: {
-              type: "OBJECT",
-              properties: {
-                pageId: { type: "STRING", description: "ID ของหน้าที่ต้องการอัปเดต" },
-                status: { type: "STRING", enum: ["To Do", "In Progress", "Done"], description: "สถานะใหม่" },
+            {
+              name: "add_notion_task",
+              description: "เพิ่มงานใหม่หรือโปรเจคใหม่ลงใน Notion",
+              parameters: {
+                type: "OBJECT",
+                properties: {
+                  title: { type: "STRING", description: "ชื่อหัวข้องาน" },
+                  description: { type: "STRING", description: "รายละเอียดงาน" },
+                  priority: { type: "STRING", enum: ["Low", "Medium", "High"], description: "ระดับความสำคัญ" },
+                },
+                required: ["title"],
               },
-              required: ["pageId", "status"],
             },
-          },
-          {
-            name: "delete_notion_task",
-            description: "ลบงานออกจาก Notion",
-            parameters: {
-              type: "OBJECT",
-              properties: {
-                pageId: { type: "STRING", description: "ID ของหน้าที่ต้องการลบ" },
+            {
+              name: "list_pending_notion_tasks",
+              description: "ดูรายการงานค้างหรืองานทั้งหมดที่ยังทำไม่เสร็จใน Notion",
+              parameters: { type: "OBJECT", properties: {} },
+            },
+            {
+              name: "update_notion_task",
+              description: "อัปเดตสถานะงานใน Notion (เช่น เปลี่ยนเป็น Done)",
+              parameters: {
+                type: "OBJECT",
+                properties: {
+                  pageId: { type: "STRING", description: "ID ของหน้าที่ต้องการอัปเดต" },
+                  status: { type: "STRING", enum: ["To Do", "In Progress", "Done"], description: "สถานะใหม่" },
+                },
+                required: ["pageId", "status"],
               },
-              required: ["pageId"],
             },
-          }
-        ],
-    }],
-  });
-
-  const chat = model.startChat();
-  
-  try {
-    const now = new Date();
-    const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
-    const prompt = `เวลาปัจจุบัน: ${bangkokTime} (GMT+7)\nคำถามจากเจ้านาย: ${userMessage}`;
-
-    let result = await chat.sendMessage(prompt);
-    let response = await result.response;
-    
-    // Support up to 3 tool calls in a sequence
-    for (let i = 0; i < 3; i++) {
-      const calls = response.functionCalls();
-      if (!calls || calls.length === 0) break;
-
-      const toolResponses = await Promise.all(calls.map(async (call) => {
-        console.log(`[TOOL CALL]: ${call.name}`, call.args);
-        const output = await tools[call.name](call.args);
-        return { functionResponse: { name: call.name, response: output } };
-      }));
-
-      result = await chat.sendMessage(toolResponses);
-      response = await result.response;
-    }
-
-    await client.replyMessage({ 
-      replyToken, 
-      messages: [{ type: 'text', text: response.text() }] 
+            {
+              name: "delete_notion_task",
+              description: "ลบงานออกจาก Notion",
+              parameters: {
+                type: "OBJECT",
+                properties: {
+                  pageId: { type: "STRING", description: "ID ของหน้าที่ต้องการลบ" },
+                },
+                required: ["pageId"],
+              }
+            }
+          ],
+      }],
     });
-  } catch (error) {
-    console.error('AI Chat Error:', error.message);
-    await client.replyMessage({ 
+
+    const chat = model.startChat();
+    
+    try {
+      const now = new Date();
+      const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
+      const prompt = `เวลาปัจจุบัน: ${bangkokTime} (GMT+7)\nคำถามจากเจ้านาย: ${userMessage}`;
+
+      let result = await chat.sendMessage(prompt);
+      let response = await result.response;
+      
+      // Support up to 3 tool calls in a sequence
+      for (let i = 0; i < 3; i++) {
+        const calls = response.functionCalls();
+        if (!calls || calls.length === 0) break;
+
+        const toolResponses = await Promise.all(calls.map(async (call) => {
+          console.log(`[TOOL CALL]: ${call.name}`, call.args);
+          const output = await tools[call.name](call.args);
+          return { functionResponse: { name: call.name, response: output } };
+        }));
+
+        result = await chat.sendMessage(toolResponses);
+        response = await result.response;
+      }
+
+      return client.replyMessage({ 
+        replyToken, 
+        messages: [{ type: 'text', text: response.text() }] 
+      });
+    } catch (error) {
+      console.error('Gemini Chat Error:', error.message);
+    }
+  }
+
+  // Fallback to Groq (No tools support in simple fallback yet)
+  const fallbackResponse = await callGroq(userMessage, systemInstruction);
+  if (fallbackResponse) {
+    return client.replyMessage({ 
       replyToken, 
-      messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }] 
+      messages: [{ type: 'text', text: fallbackResponse }] 
     });
   }
+
+  await client.replyMessage({ 
+    replyToken, 
+    messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }] 
+  });
 }
 
 
@@ -318,21 +364,21 @@ async function replyWithAI(replyToken, userMessage) {
 async function sendPushSummary() {
   const { taskList, notionTaskList, calendarData } = await getDailySummaryData();
   let summaryText = '';
+  const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงานวันนี้แบบสั้น กระชับ สวยงาม (ใช้ Emoji)\n- สรุปงานวันนี้ (เครื่อง, Notion, Calendar)\n- ทุกรายการต้องมี 'ไอเดียเตรียมตัวสั้นๆ' (1 บรรทัด)\n- ลงท้าย ค่ะ/คะ";
+  const prompt = `งาน: ${taskList}, Notion: ${notionTaskList}, ปฏิทิน: ${calendarData}`;
 
   if (genAI) {
-    const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
-    const prompt = `คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงานวันนี้แบบสั้น กระชับ สวยงาม (ใช้ Emoji)
-- สรุปงานวันนี้ (เครื่อง, Notion, Calendar)
-- ทุกรายการต้องมี "ไอเดียเตรียมตัวสั้นๆ" (1 บรรทัด)
-- ลงท้าย ค่ะ/คะ
-งาน: ${taskList}, Notion: ${notionTaskList}, ปฏิทิน: ${calendarData}`;
     try {
-      const result = await model.generateContent(prompt);
+      const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+      const result = await model.generateContent(`${systemInstruction}\n\n${prompt}`);
       const response = await result.response;
       summaryText = response.text();
     } catch (e) {
-      console.error('Push Summary AI Error:', e.message);
+      console.error('Push Summary Gemini Error:', e.message);
+      summaryText = await callGroq(prompt, systemInstruction);
     }
+  } else {
+    summaryText = await callGroq(prompt, systemInstruction);
   }
 
   if (!summaryText) {
@@ -377,14 +423,23 @@ cron.schedule('* * * * *', async () => {
       const diffMinutes = differenceInMinutes(startTime, now);
       if (diffMinutes > 0 && diffMinutes <= 15 && !notifiedEvents.has(event.id)) {
         let reminderText = `🔔 อีก 15 นาทีจะมีนัด: ${event.summary} นะคะ`;
+        const systemInstruction = "คุณคือเลขาส่วนตัว แจ้งเตือนสั้นๆ พร้อมเสนอไอเดียเตรียมตัว 1 ประโยค (ลงท้าย ค่ะ/คะ)";
+        const prompt = `แจ้งเตือนว่าอีก 15 นาทีจะมีนัดเรื่อง "${event.summary}"`;
+
         if (genAI) {
-            const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
-            const prompt = `คุณคือเลขาส่วนตัว แจ้งเตือนสั้นๆ ว่าอีก 15 นาทีจะมีนัดเรื่อง "${event.summary}" พร้อมเสนอไอเดียเตรียมตัว 1 ประโยค (ลงท้าย ค่ะ/คะ)`;
             try {
-                const result = await model.generateContent(prompt);
+                const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+                const result = await model.generateContent(`${systemInstruction}\n\n${prompt}`);
                 const response = await result.response;
                 reminderText = response.text();
-            } catch(e) {}
+            } catch(e) {
+                console.error('Reminder Gemini Error:', e.message);
+                const fallback = await callGroq(prompt, systemInstruction);
+                if (fallback) reminderText = fallback;
+            }
+        } else {
+            const fallback = await callGroq(prompt, systemInstruction);
+            if (fallback) reminderText = fallback;
         }
         await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: reminderText }] });
         notifiedEvents.add(event.id);
