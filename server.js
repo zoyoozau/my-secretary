@@ -18,23 +18,200 @@ if (!config || !config.channelAccessToken || !config.channelSecret || !config.us
   process.exit(1);
 }
 
-async function callGroq(prompt, systemInstruction = "") {
+const groqTools = [
+  {
+    type: "function",
+    function: {
+      name: "list_calendar_events",
+      description: "ดูรายการนัดหมายที่กำลังจะมาถึงใน Google Calendar",
+      parameters: { type: "OBJECT", properties: {} },
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "create_calendar_event",
+      description: "สร้างนัดหมายใหม่ลงใน Google Calendar",
+      parameters: {
+        type: "object",
+        properties: {
+          summary: { type: "string", description: "หัวข้อนัดหมาย" },
+          startTime: { type: "string", description: "เวลาเริ่ม (ISO 8601 with +07:00 เช่น 2024-05-04T10:00:00+07:00)" },
+          endTime: { type: "string", description: "เวลาจบ (ISO 8601 with +07:00)" },
+        },
+        required: ["summary", "startTime", "endTime"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "add_notion_task",
+      description: "เพิ่มงานใหม่หรือโปรเจคใหม่ลงใน Notion",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string", description: "ชื่อหัวข้องาน" },
+          description: { type: "string", description: "รายละเอียดงาน" },
+          priority: { type: "string", enum: ["Low", "Medium", "High"], description: "ระดับความสำคัญ" },
+        },
+        required: ["title"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_pending_notion_tasks",
+      description: "ดูรายการงานค้างหรืองานทั้งหมดที่ยังทำไม่เสร็จใน Notion",
+      parameters: { type: "object", properties: {} },
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "update_notion_task",
+      description: "อัปเดตสถานะงานใน Notion (เช่น เปลี่ยนเป็น Done)",
+      parameters: {
+        type: "object",
+        properties: {
+          pageId: { type: "string", description: "ID ของหน้าที่ต้องการอัปเดต" },
+          status: { type: "string", enum: ["To Do", "In Progress", "Done"], description: "สถานะใหม่" },
+        },
+        required: ["pageId", "status"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_notion_task",
+      description: "ลบงานออกจาก Notion",
+      parameters: {
+        type: "object",
+        properties: {
+          pageId: { type: "string", description: "ID ของหน้าที่ต้องการลบ" },
+        },
+        required: ["pageId"],
+      },
+    }
+  }
+];
+
+const tools = {
+  create_calendar_event: async (args) => {
+    try {
+      const { summary, startTime, endTime } = args;
+      await createEvent(summary, startTime, endTime);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  list_calendar_events: async () => {
+    try {
+      const events = await listUpcomingEvents();
+      const simplified = events.map(e => ({
+        summary: e.summary,
+        start: e.start.dateTime || e.start.date,
+        end: e.end.dateTime || e.end.date
+      }));
+      return { success: true, events: simplified };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  add_notion_task: async (args) => {
+    try {
+      const { title, description, priority } = args;
+      const result = await addNotionTask(title, description, priority);
+      return { success: true, url: result.url };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  list_pending_notion_tasks: async () => {
+    try {
+      const tasks = await listPendingNotionTasks();
+      return { success: true, tasks };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  update_notion_task: async (args) => {
+    try {
+      const { pageId, status } = args;
+      await updateNotionTask(pageId, status);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  delete_notion_task: async (args) => {
+    try {
+      const { pageId } = args;
+      await deleteNotionTask(pageId);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+};
+
+async function callGroq(prompt, systemInstruction = "", useTools = false) {
   if (!config.groqApiKey) return null;
   try {
-    const response = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+    const messages = [
+      { role: "system", content: systemInstruction },
+      { role: "user", content: prompt }
+    ];
+
+    const payload = {
       model: "llama-3.3-70b-versatile",
-      messages: [
-        { role: "system", content: systemInstruction },
-        { role: "user", content: prompt }
-      ],
+      messages: messages,
       temperature: 0.7,
-    }, {
-      headers: {
-        'Authorization': `Bearer ${config.groqApiKey}`,
-        'Content-Type': 'application/json'
-      }
+    };
+
+    if (useTools) {
+      payload.tools = groqTools;
+      payload.tool_choice = "auto";
+    }
+
+    let response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
+      headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
     });
-    return response.data.choices[0].message.content;
+
+    let message = response.data.choices[0].message;
+
+    // Handle tool calls (Support 1 level of tool calling for simplicity)
+    if (message.tool_calls && message.tool_calls.length > 0) {
+      messages.push(message); // Add assistant's tool call message
+
+      for (const toolCall of message.tool_calls) {
+        const functionName = toolCall.function.name;
+        const functionArgs = JSON.parse(toolCall.function.arguments);
+        console.log(`[GROQ TOOL CALL]: ${functionName}`, functionArgs);
+        const result = await tools[functionName](functionArgs);
+
+        messages.push({
+          role: "tool",
+          tool_call_id: toolCall.id,
+          name: functionName,
+          content: JSON.stringify(result)
+        });
+      }
+
+      // Second call to get the final response
+      response = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+        model: "llama-3.3-70b-versatile",
+        messages: messages,
+      }, {
+        headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
+      });
+      return response.data.choices[0].message.content;
+    }
+
+    return message.content;
   } catch (error) {
     console.error('Groq AI Error:', error.response ? error.response.data : error.message);
     return null;
@@ -50,26 +227,17 @@ const client = new messagingApi.MessagingApiClient({
   channelAccessToken: config.channelAccessToken
 });
 
-// State to prevent duplicate notifications
 const notifiedEvents = new Set();
 
 app.post('/webhook', middleware(lineConfig), (req, res) => {
-  // Respond 200 OK to LINE immediately to avoid timeouts
   res.sendStatus(200);
-
-  // Process events in background
   req.body.events.forEach(event => {
-    handleEvent(event).catch(err => {
-      console.error('Error handling event:', err);
-    });
+    handleEvent(event).catch(err => console.error('Error handling event:', err));
   });
 });
 
 async function handleEvent(event) {
-  if (event.type !== 'message' || event.message.type !== 'text') {
-    return;
-  }
-
+  if (event.type !== 'message' || event.message.type !== 'text') return;
   const userMessage = event.message.text.trim();
   console.log(`[USER]: ${userMessage}`);
 
@@ -83,26 +251,16 @@ async function handleEvent(event) {
 
 async function getDailySummaryData() {
   const localTasks = listTasks().filter(t => !t.completed);
-  
-  // Fetch from Notion
   let notionTasks = [];
   try {
-    if (config.notionApiKey && config.notionDatabaseId) {
-      notionTasks = await listPendingNotionTasks();
-    }
-  } catch (e) {
-    console.error('Notion summary error:', e.message);
-  }
+    if (config.notionApiKey && config.notionDatabaseId) notionTasks = await listPendingNotionTasks();
+  } catch (e) {}
 
   let calendarData = '';
   try {
     if (config.googleTokens) {
       const events = await listUpcomingEvents();
-      const todayEvents = events.filter(event => {
-        const start = event.start.dateTime || event.start.date;
-        return isToday(parseISO(start));
-      });
-
+      const todayEvents = events.filter(event => isToday(parseISO(event.start.dateTime || event.start.date)));
       if (todayEvents.length > 0) {
         todayEvents.forEach((event) => {
           const start = event.start.dateTime ? formatInTimeZone(parseISO(event.start.dateTime), 'Asia/Bangkok', 'HH:mm') : 'ทั้งวัน';
@@ -110,102 +268,48 @@ async function getDailySummaryData() {
         });
       }
     }
-  } catch (error) {
-    console.error('Calendar summary error:', error.message);
-  }
+  } catch (error) {}
 
   const taskList = localTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}`).join('\n');
   const notionTaskList = notionTasks.map(t => `- [${t.priority}] ${t.title}`).join('\n');
-
   return { taskList, notionTaskList, calendarData };
 }
 
 async function replySummary(replyToken) {
   const data = await getDailySummaryData();
   const { taskList, notionTaskList, calendarData } = data;
-  
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ";
-  const prompt = `ข้อมูลงานวันนี้:
-งานในเครื่อง: ${taskList || 'ไม่มี'}
-งาน Notion: ${notionTaskList || 'ไม่มี'}
-ปฏิทิน: ${calendarData || 'ไม่มีนัด'}
-
-ภารกิจ:
-1. สรุปรายการแบบ "สั้น กระชับ ได้ใจความ" (ใช้ Bullet points)
-2. สำหรับ "ทุกรายการ" ให้เสนอ "ไอเดียเตรียมตัวสั้นๆ" (บรรทัดเดียวจบ)
-3. ใช้ Emoji ให้สวยงาม`;
-
+  const prompt = `ข้อมูลงานวันนี้:\nงานในเครื่อง: ${taskList || 'ไม่มี'}\nงาน Notion: ${notionTaskList || 'ไม่มี'}\nปฏิทิน: ${calendarData || 'ไม่มีนัด'}\n\nภารกิจ:\n1. สรุปรายการแบบ "สั้น กระชับ ได้ใจความ" (ใช้ Bullet points)\n2. สำหรับ "ทุกรายการ" ให้เสนอ "ไอเดียเตรียมตัวสั้นๆ" (บรรทัดเดียวจบ)\n3. ใช้ Emoji ให้สวยงาม`;
   const responseText = await callGroq(prompt, systemInstruction);
-
-  if (responseText) {
-    return client.replyMessage({
-      replyToken: replyToken,
-      messages: [{ type: 'text', text: responseText }]
-    });
-  }
-
+  if (responseText) return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
+  
   let msg = `\n[เลขาหมู] รายการสรุปวันนี้ค่ะ:\n${taskList || notionTaskList ? (taskList + '\n' + notionTaskList) : '- ไม่มีงานค้างนะคะ'}\n`;
   if (calendarData) msg += `\n📅 Google Calendar:\n${calendarData}`;
   return client.replyMessage({ replyToken, messages: [{ type: 'text', text: msg }] });
 }
 
-// Simple reply using Groq
 async function replyWithAI(replyToken, userMessage) {
-  const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' หากเจ้านายสั่งงาน ให้บอกว่า 'รับทราบค่ะ' (ฟีเจอร์จดบันทึกกำลังปรับปรุงชั่วคราวค่ะ)";
-  
-  const responseText = await callGroq(userMessage, systemInstruction);
-  
-  if (responseText) {
-    return client.replyMessage({ 
-      replyToken, 
-      messages: [{ type: 'text', text: responseText }] 
-    });
-  }
-
-  await client.replyMessage({ 
-    replyToken, 
-    messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }] 
-  });
+  const now = new Date();
+  const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
+  const systemInstruction = `คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' ความสามารถ: จัดการ Google Calendar และ Notion ได้ผ่านเครื่องมือที่กำหนดให้ หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ\nเวลาปัจจุบัน: ${bangkokTime} (GMT+7)`;
+  const responseText = await callGroq(userMessage, systemInstruction, true);
+  if (responseText) return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
+  await client.replyMessage({ replyToken, messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }] });
 }
 
-// Helper for proactive sending
 async function sendPushSummary() {
   const { taskList, notionTaskList, calendarData } = await getDailySummaryData();
-  let summaryText = '';
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงานวันนี้แบบสั้น กระชับ สวยงาม (ใช้ Emoji)\n- สรุปงานวันนี้ (เครื่อง, Notion, Calendar)\n- ทุกรายการต้องมี 'ไอเดียเตรียมตัวสั้นๆ' (1 บรรทัด)\n- ลงท้าย ค่ะ/คะ";
   const prompt = `งาน: ${taskList}, Notion: ${notionTaskList}, ปฏิทิน: ${calendarData}`;
-
-  summaryText = await callGroq(prompt, systemInstruction);
-
-  if (!summaryText) {
-    summaryText = `อรุณสวัสดิ์ค่ะเจ้านาย! วันนี้มีรายการดังนี้ค่ะ:\n${taskList}\n${notionTaskList}\n${calendarData}`;
-  }
-
+  let summaryText = await callGroq(prompt, systemInstruction);
+  if (!summaryText) summaryText = `อรุณสวัสดิ์ค่ะเจ้านาย! วันนี้มีรายการดังนี้ค่ะ:\n${taskList}\n${notionTaskList}\n${calendarData}`;
   await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: summaryText }] });
 }
 
-app.get('/ping', (req, res) => {
-  res.send('pong');
-});
+app.get('/ping', (req, res) => res.send('pong'));
 
-app.get('/trigger-summary', async (req, res) => {
-  console.log('--- Triggering Summary from External Request ---');
-  try {
-    await sendPushSummary();
-    res.send('Summary sent successfully');
-  } catch (error) {
-    console.error('Trigger Error:', error.message);
-    res.status(500).send(error.message);
-  }
-});
+cron.schedule('0 8 * * *', async () => await sendPushSummary(), { timezone: "Asia/Bangkok" });
 
-// CRON: 08:00 AM Summary
-cron.schedule('0 8 * * *', async () => {
-  console.log('Running 08:00 AM Cron');
-  await sendPushSummary();
-}, { timezone: "Asia/Bangkok" });
-
-// CRON: 15-min Reminder
 cron.schedule('* * * * *', async () => {
   try {
     const config = getConfig();
@@ -217,25 +321,17 @@ cron.schedule('* * * * *', async () => {
       const startTime = parseISO(event.start.dateTime);
       const diffMinutes = differenceInMinutes(startTime, now);
       if (diffMinutes > 0 && diffMinutes <= 15 && !notifiedEvents.has(event.id)) {
-        let reminderText = `🔔 อีก 15 นาทีจะมีนัด: ${event.summary} นะคะ`;
         const systemInstruction = "คุณคือเลขาส่วนตัว แจ้งเตือนสั้นๆ พร้อมเสนอไอเดียเตรียมตัว 1 ประโยค (ลงท้าย ค่ะ/คะ)";
         const prompt = `แจ้งเตือนว่าอีก 15 นาทีจะมีนัดเรื่อง "${event.summary}"`;
-
-        const groqReminder = await callGroq(prompt, systemInstruction);
-        if (groqReminder) {
-            reminderText = groqReminder;
-        }
+        let reminderText = await callGroq(prompt, systemInstruction);
+        if (!reminderText) reminderText = `🔔 อีก 15 นาทีจะมีนัด: ${event.summary} นะคะ`;
         await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: reminderText }] });
         notifiedEvents.add(event.id);
         setTimeout(() => notifiedEvents.delete(event.id), 60 * 60 * 1000);
       }
     }
-  } catch (error) {
-    console.error('Reminder Cron Error:', error.message);
-  }
+  } catch (error) {}
 }, { timezone: "Asia/Bangkok" });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`Server is running on port ${PORT}`);
-});
+app.listen(PORT, () => console.log(`Server is running on port ${PORT}`));
