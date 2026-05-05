@@ -174,59 +174,54 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
       { role: "user", content: prompt }
     ];
 
-    const payload = {
-      model: "llama-3.3-70b-versatile",
-      messages: messages,
-      temperature: 0.7,
-    };
-
-    if (useTools) {
-      payload.tools = groqTools;
-      payload.tool_choice = "auto";
-      console.log('[AI MODE]: Tool Use Enabled');
-    }
-
-    let response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
-      headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
-    });
-
-    let message = response.data.choices[0].message;
-
-    // Handle tool calls
-    if (message.tool_calls && message.tool_calls.length > 0) {
-      console.log(`[AI RESPONSE]: Detected ${message.tool_calls.length} tool calls`);
-      messages.push(message);
-
-      for (const toolCall of message.tool_calls) {
-        const functionName = toolCall.function.name;
-        const functionArgs = JSON.parse(toolCall.function.arguments);
-        console.log(`[EXECUTE TOOL]: ${functionName}`, functionArgs);
-        
-        const result = await tools[functionName](functionArgs);
-        console.log(`[TOOL RESULT]:`, result);
-
-        messages.push({
-          role: "tool",
-          tool_call_id: toolCall.id,
-          name: functionName,
-          content: JSON.stringify(result)
-        });
-      }
-
-      // Second call after tool results
-      console.log('[AI REQUEST]: Getting final response after tools...');
-      response = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
+    for (let i = 0; i < 5; i++) { // Support up to 5 rounds of tool calling
+      const payload = {
         model: "llama-3.3-70b-versatile",
         messages: messages,
-      }, {
+        temperature: 0.7,
+      };
+
+      if (useTools) {
+        payload.tools = groqTools;
+        payload.tool_choice = "auto";
+      }
+
+      const response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
         headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
       });
-      message = response.data.choices[0].message;
-    }
 
-    console.log(`[AI FINAL RESPONSE]: ${message.content}`);
-    console.log('--- AI INTERACTION END ---');
-    return message.content;
+      const message = response.data.choices[0].message;
+      messages.push(message);
+
+      if (message.tool_calls && message.tool_calls.length > 0) {
+        console.log(`[AI RESPONSE]: Detected ${message.tool_calls.length} tool calls (Round ${i+1})`);
+        
+        for (const toolCall of message.tool_calls) {
+          const functionName = toolCall.function.name;
+          const functionArgs = JSON.parse(toolCall.function.arguments);
+          console.log(`[EXECUTE TOOL]: ${functionName}`, functionArgs);
+          
+          const result = await tools[functionName](functionArgs);
+          console.log(`[TOOL RESULT]:`, result);
+
+          messages.push({
+            role: "tool",
+            tool_call_id: toolCall.id,
+            name: functionName,
+            content: JSON.stringify(result)
+          });
+        }
+        // Continue to the next round to let AI see tool results
+      } else {
+        // No more tool calls, return the content
+        console.log(`[AI FINAL RESPONSE]: ${message.content}`);
+        console.log('--- AI INTERACTION END ---');
+        return message.content;
+      }
+    }
+    
+    console.warn('[AI WARNING]: Max tool call rounds reached.');
+    return messages[messages.length - 1].content;
   } catch (error) {
     const errorDetail = error.response ? JSON.stringify(error.response.data) : error.message;
     console.error('[AI ERROR]:', errorDetail);
@@ -308,7 +303,14 @@ async function replySummary(replyToken) {
 async function replyWithAI(replyToken, userMessage) {
   const now = new Date();
   const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
-  const systemInstruction = `คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' ความสามารถ: จัดการ Google Calendar และ Notion ได้ผ่านเครื่องมือที่กำหนดให้ หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ\nเวลาปัจจุบัน: ${bangkokTime} (GMT+7)`;
+  const systemInstruction = `คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' 
+ความสามารถ: จัดการ Google Calendar และ Notion ได้ผ่านเครื่องมือที่กำหนดให้
+เงื่อนไขสำคัญ:
+1. หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
+2. หากต้องการอัปเดตหรือลบงานใน Notion แต่ยังไม่มี pageId ให้เรียกใช้ list_pending_notion_tasks เพื่อดูรายการและ ID ที่ถูกต้องก่อนเสมอ ห้ามเดา ID เองเด็ดขาด
+3. หากเจ้านายบอกว่างานซ้ำกัน ให้ดึงรายการมาดู แล้วลบอันที่ซ้ำออกให้เหลือเพียงอันเดียวที่ข้อมูลครบที่สุด
+เวลาปัจจุบัน: ${bangkokTime} (GMT+7)`;
+
   const responseText = await callGroq(userMessage, systemInstruction, true);
   if (responseText) return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
   await client.replyMessage({ replyToken, messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }] });
