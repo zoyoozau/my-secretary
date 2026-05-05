@@ -234,9 +234,12 @@ const tools = {
 async function replyWithAI(replyToken, userMessage) {
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' ความสามารถ: จัดการ Google Calendar และ Notion ได้ผ่านเครื่องมือที่กำหนดให้ หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ";
   
+  // For tool usage, we currently only have Gemini implementation
+  // But if it's a simple message or Gemini fails, we use Groq
+  
   if (genAI) {
     const model = genAI.getGenerativeModel({ 
-      model: "gemini-1.5-pro",
+      model: "gemini-pro",
       systemInstruction: systemInstruction,
       tools: [{
           functionDeclarations: [
@@ -328,21 +331,24 @@ async function replyWithAI(replyToken, userMessage) {
         response = await result.response;
       }
 
-      return client.replyMessage({ 
-        replyToken, 
-        messages: [{ type: 'text', text: response.text() }] 
-      });
+      const text = response.text();
+      if (text) {
+        return client.replyMessage({ 
+          replyToken, 
+          messages: [{ type: 'text', text: text }] 
+        });
+      }
     } catch (error) {
-      console.error('Gemini Chat Error:', error.message);
+      console.error('Gemini Chat Error (Tool use):', error.message);
     }
   }
 
-  // Fallback to Groq
-  const fallbackResponse = await callGroq(userMessage, systemInstruction);
-  if (fallbackResponse) {
+  // If Gemini fails or it's a simple message, use Groq as primary
+  const groqResponse = await callGroq(userMessage, systemInstruction);
+  if (groqResponse) {
     return client.replyMessage({ 
       replyToken, 
-      messages: [{ type: 'text', text: fallbackResponse }] 
+      messages: [{ type: 'text', text: groqResponse }] 
     });
   }
 
