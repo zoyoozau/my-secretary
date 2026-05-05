@@ -144,7 +144,7 @@ async function replySummary(replyToken) {
   if (genAI) {
     try {
       const model = genAI.getGenerativeModel({ 
-        model: "gemini-1.5-flash",
+        model: "gemini-1.5-pro",
         systemInstruction: systemInstruction
       });
       const result = await model.generateContent(prompt);
@@ -236,7 +236,7 @@ async function replyWithAI(replyToken, userMessage) {
   
   if (genAI) {
     const model = genAI.getGenerativeModel({ 
-      model: "gemini-1.5-flash",
+      model: "gemini-1.5-pro",
       systemInstruction: systemInstruction,
       tools: [{
           functionDeclarations: [
@@ -361,7 +361,7 @@ async function sendPushSummary() {
 
   if (genAI) {
     try {
-      const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+      const model = genAI.getGenerativeModel({ model: "gemini-1.5-pro" });
       const result = await model.generateContent(`${systemInstruction}\n\n${prompt}`);
       const response = await result.response;
       summaryText = response.text();
@@ -419,7 +419,7 @@ cron.schedule('* * * * *', async () => {
 
         if (genAI) {
             try {
-                const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+                const model = genAI.getGenerativeModel({ model: "gemini-1.5-pro" });
                 const result = await model.generateContent(`${systemInstruction}\n\n${prompt}`);
                 const response = await result.response;
                 reminderText = response.text();
