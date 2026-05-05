@@ -253,11 +253,13 @@ async function handleEvent(event) {
   const userMessage = event.message.text.trim();
   console.log(`[USER]: ${userMessage}`);
 
-  const summaryKeywords = ['วันนี้มีอะไร', 'มีนัดอะไร', 'งานวันนี้', 'มีงานอะไร', 'มีอะไรบ้าง', 'ตารางวันนี้', 'today', 'งานค้าง'];
+  // Strictly for "Pending Tasks Summary"
+  const summaryKeywords = ['งานค้าง', 'มีงานอะไรค้าง', 'รายการงาน', 'งานที่ยังไม่เสร็จ'];
   if (summaryKeywords.some(k => userMessage.includes(k))) {
     return replySummary(event.replyToken);
   }
 
+  // General questions including "What's on for tomorrow/today" goes through AI with tools
   return replyWithAI(event.replyToken, userMessage);
 }
 
@@ -268,47 +270,31 @@ async function getDailySummaryData() {
     if (config.notionApiKey && config.notionDatabaseId) notionTasks = await listPendingNotionTasks();
   } catch (e) {}
 
-  let calendarData = '';
-  try {
-    if (config.googleTokens) {
-      const events = await listUpcomingEvents();
-      const todayEvents = events.filter(event => isToday(parseISO(event.start.dateTime || event.start.date)));
-      if (todayEvents.length > 0) {
-        todayEvents.forEach((event) => {
-          const start = event.start.dateTime ? formatInTimeZone(parseISO(event.start.dateTime), 'Asia/Bangkok', 'HH:mm') : 'ทั้งวัน';
-          calendarData += `- ${event.summary} [${start}]\n`;
-        });
-      }
-    }
-  } catch (error) {}
-
   // Include description for AI to provide better preparation ideas
   const taskList = localTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}${t.description ? ` (รายละเอียด: ${t.description})` : ''}`).join('\n');
   const notionTaskList = notionTasks.map(t => `- [${t.priority}] ${t.title}${t.description ? ` (รายละเอียด: ${t.description})` : ''}`).join('\n');
-  return { taskList, notionTaskList, calendarData };
+  return { taskList, notionTaskList };
 }
 
 async function replySummary(replyToken) {
   const data = await getDailySummaryData();
-  const { taskList, notionTaskList, calendarData } = data;
+  const { taskList, notionTaskList } = data;
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ";
-  const prompt = `ข้อมูลปัจจุบัน:
+  const prompt = `ข้อมูลงานค้างปัจจุบัน:
 งานในเครื่อง: ${taskList || 'ไม่มี'}
 งาน Notion: ${notionTaskList || 'ไม่มี'}
-นัดหมายปฏิทินวันนี้: ${calendarData || 'ไม่มีนัด'}
 
 ภารกิจ:
-1. สรุปเฉพาะ "งานค้าง" (จากเครื่องและ Notion)
-2. **ห้าม** แสดงข้อความว่า "ไม่มีงาน..." หรือ "ไม่มีงานในเครื่อง" ถ้าส่วนนั้นไม่มีงานให้ข้ามไปเลย
-3. สำหรับ "ทุกรายการงานค้าง" ให้เสนอ "ไอเดียเตรียมตัวสั้นๆ" โดยต้องวิเคราะห์จาก "รายละเอียดของงาน" ที่ให้มาด้วย เพื่อให้คำแนะนำที่เจาะจงและเป็นประโยชน์จริง (บรรทัดเดียวจบ)
-4. สำหรับ "นัดหมายจากปฏิทิน" ให้แยกหัวข้อ "📅 นัดหมายวันนี้" ไว้ท้ายสุด และไม่ต้องเสนอไอเดียเตรียมตัวสำหรับนัดหมาย (เว้นแต่เจ้านายจะถามถึงนัดหมายโดยตรง)
-5. ใช้ Emoji ให้สวยงามและดูสบายตา`;
+1. สรุปเฉพาะ "งานค้าง" ที่ยังทำไม่เสร็จเท่านั้น
+2. **ห้าม** แสดงนัดหมายจากปฏิทินในหน้านี้
+3. **ห้าม** แสดงข้อความว่า "ไม่มีงาน..." ถ้าส่วนนั้นไม่มีงานให้ข้ามไปเลย
+4. ทุกรายการงานค้างต้องเสนอ "ไอเดียเตรียมตัวสั้นๆ" โดยวิเคราะห์จากรายละเอียดงาน (บรรทัดเดียวจบ)
+5. ใช้ Emoji ให้สวยงาม`;
 
   const responseText = await callGroq(prompt, systemInstruction);
   if (responseText) return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
   
-  let msg = `\n[เลขาหมู] รายการสรุปวันนี้ค่ะ:\n${taskList || notionTaskList ? (taskList + '\n' + notionTaskList) : '- ไม่มีงานค้างนะคะ'}\n`;
-  if (calendarData) msg += `\n📅 Google Calendar:\n${calendarData}`;
+  let msg = `\n[เลขาหมู] รายการงานค้างค่ะ:\n${taskList || notionTaskList ? (taskList + '\n' + notionTaskList) : '- ไม่มีงานค้างนะคะ'}\n`;
   return client.replyMessage({ replyToken, messages: [{ type: 'text', text: msg }] });
 }
 
