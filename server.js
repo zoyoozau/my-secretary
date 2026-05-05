@@ -111,11 +111,21 @@ const tools = {
   list_calendar_events: async () => {
     try {
       const events = await listUpcomingEvents();
-      const simplified = events.map(e => ({
-        summary: e.summary,
-        start: e.start.dateTime || e.start.date,
-        end: e.end.dateTime || e.end.date
-      }));
+      const simplified = events.map(e => {
+        const start = e.start.dateTime || e.start.date;
+        const end = e.end.dateTime || e.end.date;
+        
+        // Format to Thai Timezone for AI to understand easily
+        const startThai = formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
+        const endThai = formatInTimeZone(parseISO(end), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
+        
+        return {
+          summary: e.summary,
+          start: startThai,
+          end: endThai,
+          original_start: start // Keep original just in case
+        };
+      });
       return { success: true, events: simplified };
     } catch (error) {
       return { success: false, error: error.message };
