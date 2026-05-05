@@ -6,7 +6,7 @@ const cron = require('node-cron');
 const { getConfig } = require('./lib/config');
 const { listTasks } = require('./lib/storage');
 const { listUpcomingEvents, createEvent } = require('./lib/calendar');
-const { addNotionTask, listPendingNotionTasks } = require('./lib/notion');
+const { addNotionTask, listPendingNotionTasks, updateNotionTask, deleteNotionTask } = require('./lib/notion');
 const { isToday, parseISO, format, differenceInMinutes } = require('date-fns');
 const { formatInTimeZone } = require('date-fns-tz');
 
@@ -183,6 +183,24 @@ const tools = {
     } catch (error) {
       return { success: false, error: error.message };
     }
+  },
+  update_notion_task: async (args) => {
+    try {
+      const { pageId, status } = args;
+      await updateNotionTask(pageId, status);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  delete_notion_task: async (args) => {
+    try {
+      const { pageId } = args;
+      await deleteNotionTask(pageId);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
   }
 };
 
@@ -229,6 +247,29 @@ async function replyWithAI(replyToken, userMessage) {
             name: "list_pending_notion_tasks",
             description: "ดูรายการงานค้างหรืองานทั้งหมดที่ยังทำไม่เสร็จใน Notion",
             parameters: { type: "OBJECT", properties: {} },
+          },
+          {
+            name: "update_notion_task",
+            description: "อัปเดตสถานะงานใน Notion (เช่น เปลี่ยนเป็น Done)",
+            parameters: {
+              type: "OBJECT",
+              properties: {
+                pageId: { type: "STRING", description: "ID ของหน้าที่ต้องการอัปเดต" },
+                status: { type: "STRING", enum: ["To Do", "In Progress", "Done"], description: "สถานะใหม่" },
+              },
+              required: ["pageId", "status"],
+            },
+          },
+          {
+            name: "delete_notion_task",
+            description: "ลบงานออกจาก Notion",
+            parameters: {
+              type: "OBJECT",
+              properties: {
+                pageId: { type: "STRING", description: "ID ของหน้าที่ต้องการลบ" },
+              },
+              required: ["pageId"],
+            },
           }
         ],
     }],
