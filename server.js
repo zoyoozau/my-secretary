@@ -24,7 +24,7 @@ const groqTools = [
     function: {
       name: "list_calendar_events",
       description: "ดูรายการนัดหมายที่กำลังจะมาถึงใน Google Calendar",
-      parameters: { type: "OBJECT", properties: {} },
+      parameters: { type: "object", properties: {} },
     }
   },
   {
