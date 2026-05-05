@@ -1,96 +1,22 @@
-name: Daily Moo Notification
+name: Daily Moo Notification (08:00 AM)
 
 on:
   schedule:
-    # 06:00 AM Thai Time (GMT+7) is 23:00 UTC
-    - cron: '0 23 * * *'
-  workflow_dispatch: # Allow manual trigger from GitHub UI
+    # 08:00 AM Thai Time (GMT+7) is 01:00 UTC
+    - cron: '0 1 * * *'
+  workflow_dispatch:
 
 jobs:
   notify:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install dependencies
-        run: |
-          npm install
-
-      - name: Send Notification
+      - name: Trigger Daily Summary
         env:
-          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
-          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          SERVER_URL: ${{ secrets.SERVER_URL }}
         run: |
-          node -e "
-            const { messagingApi } = require('@line/bot-sdk');
-            const fs = require('fs');
-            const path = require('path');
-
-            async function run() {
-              const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
-              const userId = process.env.LINE_USER_ID;
-
-              console.log('--- Checking Configuration ---');
-              if (!token) throw new Error('LINE_CHANNEL_ACCESS_TOKEN is EMPTY!');
-              if (!userId) throw new Error('LINE_USER_ID is EMPTY!');
-              
-              console.log('Token length:', token.length);
-              console.log('User ID length:', userId.length);
-
-              const tasksPath = path.join(process.cwd(), 'tasks.json');
-              let tasks = [];
-              if (fs.existsSync(tasksPath)) {
-                const content = fs.readFileSync(tasksPath, 'utf8');
-                tasks = JSON.parse(content);
-                console.log('Tasks File found. Total tasks:', tasks.length);
-              } else {
-                console.log('⚠️ tasks.json NOT FOUND in repository!');
-              }
-
-              const todayTasks = tasks.filter(t => !t.completed);
-              console.log('Tasks to notify:', todayTasks.length);
-              
-              let message = '\n[น้องวัวบน GitHub] รายการงานของคุณ:\n';
-              if (todayTasks.length === 0) {
-                message += 'วันนี้ไม่มีงานค้างครับ! พักผ่อนได้ 🐮';
-              } else {
-                todayTasks.forEach((t, i) => {
-                  const time = t.time ? ' [' + t.time + ']' : '';
-                  message += (i + 1) + '. ' + t.title + time + ' (' + t.priority + ')\n';
-                });
-              }
-              
-              console.log('Attempting to send message to:', userId);
-              
-              const client = new messagingApi.MessagingApiClient({
-                channelAccessToken: token
-              });
-
-              try {
-                const response = await client.pushMessage({
-                  to: userId,
-                  messages: [{ type: 'text', text: message }]
-                });
-                console.log('✅ LINE Response:', JSON.stringify(response));
-                console.log('✅ Sent successfully!');
-              } catch (lineError) {
-                console.error('❌ LINE API Error Details:');
-                if (lineError.body) {
-                  console.error(JSON.stringify(lineError.body, null, 2));
-                } else {
-                  console.error(lineError.message);
-                }
-                process.exit(1);
-              }
-            }
-            run().catch(err => { 
-              console.error('❌ Fatal Error:', err.message);
-              process.exit(1); 
-            });
-          "
+          if [ -z "$SERVER_URL" ]; then
+            echo "❌ SERVER_URL is not set in GitHub Secrets!"
+            exit 1
+          fi
+          echo "Triggering summary at $SERVER_URL/trigger-summary"
+          curl -f "$SERVER_URL/trigger-summary"

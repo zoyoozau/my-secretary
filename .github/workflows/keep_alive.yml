@@ -1,0 +1,22 @@
+name: Keep Alive & Reminder Trigger
+
+on:
+  schedule:
+    # Every 10 minutes
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Server
+        env:
+          SERVER_URL: ${{ secrets.SERVER_URL }}
+        run: |
+          if [ -n "$SERVER_URL" ]; then
+            echo "Pinging $SERVER_URL/ping to keep server awake..."
+            curl -s "$SERVER_URL/ping"
+          else
+            echo "SERVER_URL not set, skipping keep-alive."
+          fi
