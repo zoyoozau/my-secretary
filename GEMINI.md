@@ -22,3 +22,36 @@
 - ห้ามใช้คำว่า **ครับ**
 - เน้นความสวยงามในการแสดงผล (ใช้ Emoji และ Bullet points)
 - สำหรับงานออกแบบ ให้เน้นการวิเคราะห์เรื่อง Reference หรือวัสดุที่ต้องเตรียม
+
+## 🧠 LLM Wiki: Function Map (แผนผังความสามารถ)
+
+ผมได้บันทึกฟังก์ชันทั้งหมดของระบบไว้ในหน่วยความจำถาวร เพื่อให้มั่นใจว่าการพัฒนาต่อยอดจะไม่ทำให้ความสามารถเดิมสูญหาย:
+
+### 1. AI Engine (Groq Llama 3.3)
+- **`callGroq`**: ระบบคุยกับ AI หลัก รองรับ **Multi-turn Tool Calling** (สูงสุด 5 รอบ) เพื่อแก้ไขปัญหา AI ไม่รู้ ID งาน
+- **Logging**: ระบบบันทึกการทำงานของ AI อย่างละเอียด (`PROMPT`, `SYSTEM`, `EXECUTE TOOL`, `FINAL RESPONSE`) แสดงใน Render Logs
+
+### 2. Google Calendar Integration (`lib/calendar.js`)
+- **`list_calendar_events`**: ดึงรายการนัดหมาย พร้อมแปลงเป็น Timezone **Asia/Bangkok**
+- **`create_calendar_event`**: สร้างนัดหมายใหม่ลงปฏิทิน (รองรับการระบุเวลาจากคำพูด)
+- **CLI Commands**: `google-auth`, `google-token`, `google-list`, `google-calendars`, `google-set-calendar`
+
+### 3. Notion Integration (`lib/notion.js`)
+- **`add_notion_task`**: เพิ่มงานใหม่ลง Notion Database
+- **`list_pending_notion_tasks`**: ดึงรายการงานที่สถานะไม่ใช่ "Done"
+- **`update_notion_task`**: อัปเดตสถานะงาน (To Do, In Progress, Done)
+- **`delete_notion_task`**: ลบงาน (Archive) ออกจาก Notion
+
+### 4. Local Task Management (`lib/storage.js`)
+- **`addTask`, `listTasks`, `updateTask`, `removeTask`**: จัดการงานที่บันทึกไว้ในไฟล์ JSON ท้องถิ่น
+- **`sync`**: ซิงค์งานจากเครื่องขึ้น GitHub เพื่อใช้กับ GitHub Actions
+
+### 5. Automated Systems (Cron & Webhook)
+- **Daily Summary (08:00)**: สรุปงานทุกเช้าผ่าน LINE
+- **15-min Reminder**: แจ้งเตือนนัดหมายล่วงหน้า 15 นาที พร้อมไอเดียเตรียมตัว
+- **Webhook Handler**: แยกแยะคำถาม "งานค้าง" (แสดงเฉพาะงาน) และ "คำถามทั่วไป" (ใช้ AI + Tools)
+- **`getDailySummaryData`**: รวบรวมข้อมูลงานจากทุกแหล่งพร้อมรายละเอียด (Description) เพื่อให้ AI วิเคราะห์ไอเดีย
+
+### 6. Configuration (`lib/config.js`)
+- **`getConfig`, `saveConfig`**: จัดการ API Keys และ Tokens โดยให้ความสำคัญกับ Environment Variables ก่อนไฟล์คอนฟิกเสมอ
+
