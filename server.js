@@ -159,7 +159,15 @@ const tools = {
 };
 
 async function callGroq(prompt, systemInstruction = "", useTools = false) {
-  if (!config.groqApiKey) return null;
+  if (!config.groqApiKey) {
+    console.warn('[AI WARNING]: Groq API Key is missing.');
+    return null;
+  }
+  
+  console.log('--- AI INTERACTION START ---');
+  console.log(`[PROMPT]: ${prompt}`);
+  if (systemInstruction) console.log(`[SYSTEM]: ${systemInstruction}`);
+
   try {
     const messages = [
       { role: "system", content: systemInstruction },
@@ -175,6 +183,7 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
     if (useTools) {
       payload.tools = groqTools;
       payload.tool_choice = "auto";
+      console.log('[AI MODE]: Tool Use Enabled');
     }
 
     let response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
@@ -183,15 +192,18 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
 
     let message = response.data.choices[0].message;
 
-    // Handle tool calls (Support 1 level of tool calling for simplicity)
+    // Handle tool calls
     if (message.tool_calls && message.tool_calls.length > 0) {
-      messages.push(message); // Add assistant's tool call message
+      console.log(`[AI RESPONSE]: Detected ${message.tool_calls.length} tool calls`);
+      messages.push(message);
 
       for (const toolCall of message.tool_calls) {
         const functionName = toolCall.function.name;
         const functionArgs = JSON.parse(toolCall.function.arguments);
-        console.log(`[GROQ TOOL CALL]: ${functionName}`, functionArgs);
+        console.log(`[EXECUTE TOOL]: ${functionName}`, functionArgs);
+        
         const result = await tools[functionName](functionArgs);
+        console.log(`[TOOL RESULT]:`, result);
 
         messages.push({
           role: "tool",
@@ -201,19 +213,24 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
         });
       }
 
-      // Second call to get the final response
+      // Second call after tool results
+      console.log('[AI REQUEST]: Getting final response after tools...');
       response = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
         model: "llama-3.3-70b-versatile",
         messages: messages,
       }, {
         headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
       });
-      return response.data.choices[0].message.content;
+      message = response.data.choices[0].message;
     }
 
+    console.log(`[AI FINAL RESPONSE]: ${message.content}`);
+    console.log('--- AI INTERACTION END ---');
     return message.content;
   } catch (error) {
-    console.error('Groq AI Error:', error.response ? error.response.data : error.message);
+    const errorDetail = error.response ? JSON.stringify(error.response.data) : error.message;
+    console.error('[AI ERROR]:', errorDetail);
+    console.log('--- AI INTERACTION FAILED ---');
     return null;
   }
 }
