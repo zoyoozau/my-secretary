@@ -151,7 +151,7 @@ async function replySummary(replyToken) {
   if (genAI) {
     try {
       const model = genAI.getGenerativeModel({ 
-        model: "gemini-1.5-flash-8b",
+        model: "gemini-1.5-flash",
         systemInstruction: systemInstruction
       });
       const result = await model.generateContent(prompt);
@@ -243,7 +243,7 @@ async function replyWithAI(replyToken, userMessage) {
   
   if (genAI) {
     const model = genAI.getGenerativeModel({ 
-      model: "gemini-1.5-flash-8b",
+      model: "gemini-1.5-flash",
       systemInstruction: systemInstruction,
       tools: [{
           functionDeclarations: [
@@ -455,3 +455,4 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);
 });
+);
