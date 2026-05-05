@@ -26,7 +26,7 @@ async function callGroq(prompt, systemInstruction = "") {
   if (!config.groqApiKey) return null;
   try {
     const response = await axios.post('https://api.groq.com/openai/v1/chat/completions', {
-      model: "llama-3.1-70b-versatile",
+      model: "llama-3.3-70b-versatile",
       messages: [
         { role: "system", content: systemInstruction },
         { role: "user", content: prompt }
@@ -82,14 +82,7 @@ async function handleEvent(event) {
     return replySummary(event.replyToken);
   }
 
-  if (genAI) {
-    return replyWithAI(event.replyToken, userMessage);
-  }
-
-  await client.replyMessage({
-    replyToken: event.replyToken,
-    messages: [{ type: 'text', text: 'สวัสดีค่ะ! พิมพ์ "วันนี้มีอะไร" เพื่อดูตารางงานนะคะ' }]
-  });
+  return replyWithAI(event.replyToken, userMessage);
 }
 
 async function getDailySummaryData() {
@@ -151,7 +144,7 @@ async function replySummary(replyToken) {
   if (genAI) {
     try {
       const model = genAI.getGenerativeModel({ 
-        model: "gemini-1.5-flash-latest",
+        model: "gemini-1.5-flash",
         systemInstruction: systemInstruction
       });
       const result = await model.generateContent(prompt);
@@ -182,8 +175,8 @@ const tools = {
   create_calendar_event: async (args) => {
     try {
       const { summary, startTime, endTime } = args;
-      const event = await createEvent(summary, startTime, endTime);
-      return { success: true, eventLink: event.htmlLink };
+      await createEvent(summary, startTime, endTime);
+      return { success: true };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -243,7 +236,7 @@ async function replyWithAI(replyToken, userMessage) {
   
   if (genAI) {
     const model = genAI.getGenerativeModel({ 
-      model: "gemini-1.5-flash-latest",
+      model: "gemini-1.5-flash",
       systemInstruction: systemInstruction,
       tools: [{
           functionDeclarations: [
@@ -344,7 +337,7 @@ async function replyWithAI(replyToken, userMessage) {
     }
   }
 
-  // Fallback to Groq (No tools support in simple fallback yet)
+  // Fallback to Groq
   const fallbackResponse = await callGroq(userMessage, systemInstruction);
   if (fallbackResponse) {
     return client.replyMessage({ 
@@ -359,7 +352,6 @@ async function replyWithAI(replyToken, userMessage) {
   });
 }
 
-
 // Helper for proactive sending
 async function sendPushSummary() {
   const { taskList, notionTaskList, calendarData } = await getDailySummaryData();
@@ -369,7 +361,7 @@ async function sendPushSummary() {
 
   if (genAI) {
     try {
-      const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+      const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
       const result = await model.generateContent(`${systemInstruction}\n\n${prompt}`);
       const response = await result.response;
       summaryText = response.text();
@@ -409,7 +401,6 @@ cron.schedule('0 8 * * *', async () => {
   await sendPushSummary();
 }, { timezone: "Asia/Bangkok" });
 
-
 // CRON: 15-min Reminder
 cron.schedule('* * * * *', async () => {
   try {
@@ -428,7 +419,7 @@ cron.schedule('* * * * *', async () => {
 
         if (genAI) {
             try {
-                const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+                const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
                 const result = await model.generateContent(`${systemInstruction}\n\n${prompt}`);
                 const response = await result.response;
                 reminderText = response.text();
