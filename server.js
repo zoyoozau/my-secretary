@@ -291,7 +291,18 @@ async function replySummary(replyToken) {
   const data = await getDailySummaryData();
   const { taskList, notionTaskList, calendarData } = data;
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ";
-  const prompt = `ข้อมูลงานวันนี้:\nงานในเครื่อง: ${taskList || 'ไม่มี'}\nงาน Notion: ${notionTaskList || 'ไม่มี'}\nปฏิทิน: ${calendarData || 'ไม่มีนัด'}\n\nภารกิจ:\n1. สรุปรายการแบบ "สั้น กระชับ ได้ใจความ" (ใช้ Bullet points)\n2. สำหรับ "ทุกรายการ" ให้เสนอ "ไอเดียเตรียมตัวสั้นๆ" (บรรทัดเดียวจบ)\n3. ใช้ Emoji ให้สวยงาม`;
+  const prompt = `ข้อมูลปัจจุบัน:
+งานในเครื่อง: ${taskList || 'ไม่มี'}
+งาน Notion: ${notionTaskList || 'ไม่มี'}
+นัดหมายปฏิทินวันนี้: ${calendarData || 'ไม่มีนัด'}
+
+ภารกิจ:
+1. สรุปเฉพาะ "งานค้าง" (จากเครื่องและ Notion)
+2. **ห้าม** แสดงข้อความว่า "ไม่มีงาน..." หรือ "ไม่มีงานในเครื่อง" ถ้าส่วนนั้นไม่มีงานให้ข้ามไปเลย
+3. สำหรับ "นัดหมายจากปฏิทิน" (เช่น พอช ลงพื้นที่) ให้แยกหัวข้อ "📅 นัดหมายวันนี้" ไว้ท้ายสุด และไม่ต้องเสนอไอเดียเตรียมตัวสำหรับนัดหมาย (เว้นแต่เจ้านายจะถามถึงนัดหมายโดยตรง)
+4. ทุกรายการ "งานค้าง" ต้องเสนอ "ไอเดียเตรียมตัวสั้นๆ" (บรรทัดเดียวจบ)
+5. ใช้ Emoji ให้สวยงามและดูสบายตา`;
+
   const responseText = await callGroq(prompt, systemInstruction);
   if (responseText) return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
   
