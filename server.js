@@ -282,8 +282,9 @@ async function getDailySummaryData() {
     }
   } catch (error) {}
 
-  const taskList = localTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}`).join('\n');
-  const notionTaskList = notionTasks.map(t => `- [${t.priority}] ${t.title}`).join('\n');
+  // Include description for AI to provide better preparation ideas
+  const taskList = localTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}${t.description ? ` (รายละเอียด: ${t.description})` : ''}`).join('\n');
+  const notionTaskList = notionTasks.map(t => `- [${t.priority}] ${t.title}${t.description ? ` (รายละเอียด: ${t.description})` : ''}`).join('\n');
   return { taskList, notionTaskList, calendarData };
 }
 
@@ -299,8 +300,8 @@ async function replySummary(replyToken) {
 ภารกิจ:
 1. สรุปเฉพาะ "งานค้าง" (จากเครื่องและ Notion)
 2. **ห้าม** แสดงข้อความว่า "ไม่มีงาน..." หรือ "ไม่มีงานในเครื่อง" ถ้าส่วนนั้นไม่มีงานให้ข้ามไปเลย
-3. สำหรับ "นัดหมายจากปฏิทิน" (เช่น พอช ลงพื้นที่) ให้แยกหัวข้อ "📅 นัดหมายวันนี้" ไว้ท้ายสุด และไม่ต้องเสนอไอเดียเตรียมตัวสำหรับนัดหมาย (เว้นแต่เจ้านายจะถามถึงนัดหมายโดยตรง)
-4. ทุกรายการ "งานค้าง" ต้องเสนอ "ไอเดียเตรียมตัวสั้นๆ" (บรรทัดเดียวจบ)
+3. สำหรับ "ทุกรายการงานค้าง" ให้เสนอ "ไอเดียเตรียมตัวสั้นๆ" โดยต้องวิเคราะห์จาก "รายละเอียดของงาน" ที่ให้มาด้วย เพื่อให้คำแนะนำที่เจาะจงและเป็นประโยชน์จริง (บรรทัดเดียวจบ)
+4. สำหรับ "นัดหมายจากปฏิทิน" ให้แยกหัวข้อ "📅 นัดหมายวันนี้" ไว้ท้ายสุด และไม่ต้องเสนอไอเดียเตรียมตัวสำหรับนัดหมาย (เว้นแต่เจ้านายจะถามถึงนัดหมายโดยตรง)
 5. ใช้ Emoji ให้สวยงามและดูสบายตา`;
 
   const responseText = await callGroq(prompt, systemInstruction);
