@@ -6,6 +6,7 @@ const { getConfig } = require('./lib/config');
 const { listTasks } = require('./lib/storage');
 const { listUpcomingEvents, createEvent } = require('./lib/calendar');
 const { addNotionTask, listPendingNotionTasks, updateNotionTask, deleteNotionTask } = require('./lib/notion');
+const { searchMemory, storeInteraction, getWakeUpContext } = require('./lib/memory');
 const { isToday, parseISO, format, differenceInMinutes } = require('date-fns');
 const { formatInTimeZone } = require('date-fns-tz');
 const axios = require('axios');
@@ -455,8 +456,19 @@ async function replySummary(replyToken) {
 async function replyWithAI(replyToken, userMessage) {
   const now = new Date();
   const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
+  
+  // Get memory context
+  const memoryContext = searchMemory(userMessage);
+  const wakeUpContext = getWakeUpContext();
+
   const systemInstruction = `คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' 
 ความสามารถ: จัดการ Google Calendar, Notion และ Local Storage (งานในเครื่อง) ได้ผ่านเครื่องมือที่กำหนดให้
+
+บริบทจากความจำ (MemPalace):
+${memoryContext || '(ไม่มีข้อมูลในความจำที่เกี่ยวข้อง)'}
+
+บริบทโครงการ (Wake-up Context):
+${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 
 เงื่อนไขและลำดับความสำคัญ:
 1. สำหรับการ "ลงงาน" หรือ "จดบันทึก":
@@ -472,7 +484,11 @@ async function replyWithAI(replyToken, userMessage) {
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)`;
 
   const responseText = await callGroq(userMessage, systemInstruction, true);
-  if (responseText) return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
+  if (responseText) {
+    // Store interaction in memory
+    storeInteraction(userMessage, responseText);
+    return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
+  }
   await client.replyMessage({ replyToken, messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }] });
 }
 
