@@ -101,6 +101,14 @@ const groqTools = [
   {
     type: "function",
     function: {
+      name: "sync_tasks_to_notion",
+      description: "ซิงค์งานที่บันทึกไว้ในเครื่องขึ้นไปที่ Notion",
+      parameters: { type: "object", properties: {} },
+    }
+  },
+  {
+    type: "function",
+    function: {
       name: "delete_notion_task",
       description: "ลบงานออกจาก Notion",
       parameters: {
@@ -179,6 +187,15 @@ const tools = {
       const { pageId, status } = args;
       await updateNotionTask(pageId, status);
       return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  sync_tasks_to_notion: async () => {
+    try {
+      const { syncLocalTasksToNotion } = require('./lib/notion');
+      const result = await syncLocalTasksToNotion();
+      return { success: true, synced: result.synced, message: `ซิงค์งานสำเร็จ ${result.synced} รายการค่ะ` };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -369,7 +386,24 @@ async function sendPushSummary() {
 
 app.get('/ping', (req, res) => res.send('pong'));
 
-cron.schedule('0 8 * * *', async () => await sendPushSummary(), { timezone: "Asia/Bangkok" });
+// Sync tasks from Local to Notion automatically every hour
+cron.schedule('0 * * * *', async () => {
+  try {
+    const { syncLocalTasksToNotion } = require('./lib/notion');
+    await syncLocalTasksToNotion();
+    console.log('[Cron] Auto-synced local tasks to Notion.');
+  } catch (error) {
+    console.error('[Cron Error] Sync failed:', error.message);
+  }
+}, { timezone: "Asia/Bangkok" });
+
+cron.schedule('0 8 * * *', async () => {
+  try {
+    const { syncLocalTasksToNotion } = require('./lib/notion');
+    await syncLocalTasksToNotion();
+  } catch (e) {}
+  await sendPushSummary();
+}, { timezone: "Asia/Bangkok" });
 
 cron.schedule('* * * * *', async () => {
   try {
