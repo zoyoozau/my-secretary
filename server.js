@@ -52,8 +52,24 @@ const groqTools = [
         type: "object",
         properties: {
           title: { type: "string", description: "ชื่อหัวข้องาน" },
-          description: { type: "string", description: "รายละเอียดงาน" },
+          description: { type: "string", description: "รายละเอียดงาน (เช่น เบอร์โทรศัพท์ หรือหมายเหตุเพิ่มเติม)" },
           priority: { type: "string", enum: ["Low", "Medium", "High"], description: "ระดับความสำคัญ" },
+        },
+        required: ["title"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "add_local_task",
+      description: "เพิ่มงานใหม่ลงในระบบจัดเก็บข้อมูลในเครื่อง (Local Storage)",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string", description: "ชื่อหัวข้องาน" },
+          time: { type: "string", description: "เวลาที่ต้องทำ (รูปแบบ HH:mm เช่น 09:00)" },
+          priority: { type: "string", enum: ["low", "medium", "high"], description: "ระดับความสำคัญ" },
         },
         required: ["title"],
       },
@@ -136,6 +152,16 @@ const tools = {
       const { title, description, priority } = args;
       const result = await addNotionTask(title, description, priority);
       return { success: true, url: result.url };
+    } catch (error) {
+      return { success: false, error: "Notion error: " + error.message + ". แนะนำให้ลองบันทึกด้วย add_local_task แทนค่ะ" };
+    }
+  },
+  add_local_task: async (args) => {
+    try {
+      const { title, time, priority } = args;
+      const { addTask } = require('./lib/storage');
+      addTask({ title, time, priority: priority || 'medium' });
+      return { success: true, message: "บันทึกลงเครื่องเรียบร้อยแล้วค่ะ" };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -312,11 +338,19 @@ async function replyWithAI(replyToken, userMessage) {
   const now = new Date();
   const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
   const systemInstruction = `คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' 
-ความสามารถ: จัดการ Google Calendar และ Notion ได้ผ่านเครื่องมือที่กำหนดให้
-เงื่อนไขสำคัญ:
-1. หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
-2. หากต้องการอัปเดตหรือลบงานใน Notion แต่ยังไม่มี pageId ให้เรียกใช้ list_pending_notion_tasks เพื่อดูรายการและ ID ที่ถูกต้องก่อนเสมอ ห้ามเดา ID เองเด็ดขาด
-3. หากเจ้านายบอกว่างานซ้ำกัน ให้ดึงรายการมาดู แล้วลบอันที่ซ้ำออกให้เหลือเพียงอันเดียวที่ข้อมูลครบที่สุด
+ความสามารถ: จัดการ Google Calendar, Notion และ Local Storage (งานในเครื่อง) ได้ผ่านเครื่องมือที่กำหนดให้
+
+เงื่อนไขและลำดับความสำคัญ:
+1. สำหรับการ "ลงงาน" หรือ "จดบันทึก":
+   - หากเจ้านายสั่งงานที่มีรายละเอียดเยอะ หรือเป็นโปรเจกต์ ให้พยายามใช้ add_notion_task ก่อน
+   - หาก Notion ไม่ได้ตั้งค่าหรือเกิดข้อผิดพลาด (Error) ให้สลับไปใช้ add_local_task ทันทีโดยไม่ต้องถามซ้ำ
+   - หากเป็นงานด่วนที่มีระบุเวลาชัดเจน (เช่น 09:00) สามารถใช้ add_local_task ได้เลย
+2. หากคำสั่งมีความซับซ้อน (เช่น มีหลายชื่อ หลายเบอร์โทร):
+   - ให้สรุปข้อมูลให้ครบถ้วนในช่อง description (สำหรับ Notion) หรือรวมไว้ในชื่อ title (สำหรับ Local)
+3. หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
+4. หากต้องการอัปเดตหรือลบงานใน Notion แต่ยังไม่มี pageId ให้เรียกใช้ list_pending_notion_tasks ก่อนเสมอ ห้ามเดา ID
+5. หากเจ้านายบอกว่างานซ้ำกัน ให้ดึงรายการมาดู แล้วลบอันที่ซ้ำออกให้เหลือเพียงอันเดียวที่ข้อมูลครบที่สุด
+
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)`;
 
   const responseText = await callGroq(userMessage, systemInstruction, true);
