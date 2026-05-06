@@ -283,12 +283,53 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
   }
 }
 
+async function callGroqVision(imageBuffer, prompt = "ช่วยวิเคราะห์รูปนี้อย่างละเอียดและสรุปใจความสำคัญให้เจ้านายหน่อยค่ะ") {
+  if (!config.groqApiKey) return "ขออภัยค่ะเจ้านาย เลขาไม่มี API Key สำหรับวิเคราะห์รูปภาพค่ะ";
+  
+  const base64Image = imageBuffer.toString('base64');
+  const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ คุณมีความสามารถในการวิเคราะห์รูปภาพได้ดีเยี่ยม";
+
+  try {
+    const payload = {
+      model: "llama-3.2-90b-vision-preview",
+      messages: [
+        { role: "system", content: systemInstruction },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: prompt },
+            {
+              type: "image_url",
+              image_url: { url: `data:image/jpeg;base64,${base64Image}` }
+            }
+          ]
+        }
+      ],
+      temperature: 0.5,
+      max_tokens: 1024
+    };
+
+    const response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
+      headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
+    });
+
+    return response.data.choices[0].message.content;
+  } catch (error) {
+    console.error('[Vision Error]:', error.response ? JSON.stringify(error.response.data) : error.message);
+    return "ขออภัยค่ะเจ้านาย เลขามึนๆ วิเคราะห์รูปนี้ไม่ได้ค่ะ ลองส่งใหม่อีกทีนะคะ";
+  }
+}
+
 const lineConfig = {
   channelAccessToken: config.channelAccessToken,
   channelSecret: config.channelSecret,
 };
 
 const client = new messagingApi.MessagingApiClient({
+  channelAccessToken: config.channelAccessToken
+});
+
+const contentClient = new messagingApi.MessagingApiBlobClient({
   channelAccessToken: config.channelAccessToken
 });
 
@@ -302,18 +343,53 @@ app.post('/webhook', middleware(lineConfig), (req, res) => {
 });
 
 async function handleEvent(event) {
-  if (event.type !== 'message' || event.message.type !== 'text') return;
-  const userMessage = event.message.text.trim();
-  console.log(`[USER]: ${userMessage}`);
+  if (event.type !== 'message') return;
 
-  // Strictly for "Pending Tasks Summary"
-  const summaryKeywords = ['งานค้าง', 'มีงานอะไรค้าง', 'รายการงาน', 'งานที่ยังไม่เสร็จ'];
-  if (summaryKeywords.some(k => userMessage.includes(k))) {
-    return replySummary(event.replyToken);
+  if (event.message.type === 'image') {
+    return handleImageEvent(event);
   }
 
-  // General questions including "What's on for tomorrow/today" goes through AI with tools
-  return replyWithAI(event.replyToken, userMessage);
+  if (event.message.type === 'text') {
+    const userMessage = event.message.text.trim();
+    console.log(`[USER]: ${userMessage}`);
+
+    // Strictly for "Pending Tasks Summary"
+    const summaryKeywords = ['งานค้าง', 'มีงานอะไรค้าง', 'รายการงาน', 'งานที่ยังไม่เสร็จ'];
+    if (summaryKeywords.some(k => userMessage.includes(k))) {
+      return replySummary(event.replyToken);
+    }
+
+    // General questions including "What's on for tomorrow/today" goes through AI with tools
+    return replyWithAI(event.replyToken, userMessage);
+  }
+}
+
+async function handleImageEvent(event) {
+  try {
+    console.log('--- PROCESSING IMAGE MESSAGE ---');
+    const stream = await contentClient.getMessageContent(event.message.id);
+    
+    // Convert stream to Buffer
+    const chunks = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk);
+    }
+    const buffer = Buffer.concat(chunks);
+    
+    const analysis = await callGroqVision(buffer);
+    if (analysis) {
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: analysis }]
+      });
+    }
+  } catch (error) {
+    console.error('[HandleImage Error]:', error.message);
+    return client.replyMessage({
+      replyToken: event.replyToken,
+      messages: [{ type: 'text', text: 'เลขาได้รับรูปแล้วค่ะ แต่ดาวน์โหลดมาดูไม่ได้ ขออภัยนะคะเจ้านาย' }]
+    });
+  }
 }
 
 async function getDailySummaryData() {

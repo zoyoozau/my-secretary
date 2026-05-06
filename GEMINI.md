@@ -28,8 +28,10 @@
 ผมได้บันทึกฟังก์ชันทั้งหมดของระบบไว้ในหน่วยความจำถาวร เพื่อให้มั่นใจว่าการพัฒนาต่อยอดจะไม่ทำให้ความสามารถเดิมสูญหาย:
 
 ### 1. AI Engine (Groq Llama 3.3)
-- **`callGroq`**: ระบบคุยกับ AI หลัก รองรับ **Multi-turn Tool Calling** (สูงสุด 5 รอบ) เพื่อแก้ไขปัญหา AI ไม่รู้ ID งาน
-- **Logging**: ระบบบันทึกการทำงานของ AI อย่างละเอียด (`PROMPT`, `SYSTEM`, `EXECUTE TOOL`, `FINAL RESPONSE`) แสดงใน Render Logs
+- **Primary Model**: `llama-3.3-70b-versatile` ผ่าน Groq
+- **Gemini Status**: ระงับการใช้งานชั่วคราวเนื่องจากข้อจำกัดด้าน Limit
+- **`callGroq`**: ระบบคุยกับ AI หลัก รองรับ **Multi-turn Tool Calling** (สูงสุด 5 รอบ)
+- **Logging**: ระบบบันทึกการทำงานอย่างละเอียดใน Render Logs
 
 ### 2. Google Calendar Integration (`lib/calendar.js`)
 - **`list_calendar_events`**: ดึงรายการนัดหมาย พร้อมแปลงเป็น Timezone **Asia/Bangkok**
