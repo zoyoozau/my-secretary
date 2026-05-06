@@ -319,35 +319,60 @@ async function handleEvent(event) {
 async function getDailySummaryData() {
   const localTasks = listTasks().filter(t => !t.completed);
   let notionTasks = [];
+  let calendarEvents = [];
+  
   try {
     if (config.notionApiKey && config.notionDatabaseId) notionTasks = await listPendingNotionTasks();
-  } catch (e) {}
+  } catch (e) {
+    console.error('Error fetching Notion tasks:', e.message);
+  }
+
+  try {
+    if (config.googleTokens) {
+      const events = await listUpcomingEvents();
+      const todayStr = formatInTimeZone(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
+      calendarEvents = events.filter(event => {
+        if (!event.start.dateTime && !event.start.date) return false;
+        const start = event.start.dateTime || event.start.date;
+        const eventDayStr = formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'yyyy-MM-dd');
+        return eventDayStr === todayStr;
+      });
+    }
+  } catch (e) {
+    console.error('Error fetching Calendar events:', e.message);
+  }
 
   // Include description for AI to provide better preparation ideas
   const taskList = localTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}${t.description ? ` (รายละเอียด: ${t.description})` : ''}`).join('\n');
   const notionTaskList = notionTasks.map(t => `- [${t.priority}] ${t.title}${t.description ? ` (รายละเอียด: ${t.description})` : ''}`).join('\n');
-  return { taskList, notionTaskList };
+  const calendarData = calendarEvents.map(e => {
+    const start = e.start.dateTime || e.start.date;
+    const timeStr = e.start.dateTime ? formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'HH:mm') : 'ทั้งวัน';
+    return `- ${e.summary} [${timeStr}]`;
+  }).join('\n');
+
+  return { taskList, notionTaskList, calendarData };
 }
 
 async function replySummary(replyToken) {
   const data = await getDailySummaryData();
-  const { taskList, notionTaskList } = data;
+  const { taskList, notionTaskList, calendarData } = data;
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ";
-  const prompt = `ข้อมูลงานค้างปัจจุบัน:
+  const prompt = `ข้อมูลงานค้างและนัดหมายปัจจุบัน:
 งานในเครื่อง: ${taskList || 'ไม่มี'}
 งาน Notion: ${notionTaskList || 'ไม่มี'}
+นัดหมายวันนี้: ${calendarData || 'ไม่มี'}
 
 ภารกิจ:
-1. สรุปเฉพาะ "งานค้าง" ที่ยังทำไม่เสร็จเท่านั้น
-2. **ห้าม** แสดงนัดหมายจากปฏิทินในหน้านี้
-3. **ห้าม** แสดงข้อความว่า "ไม่มีงาน..." ถ้าส่วนนั้นไม่มีงานให้ข้ามไปเลย
-4. ทุกรายการงานค้างต้องเสนอ "ไอเดียเตรียมตัวสั้นๆ" โดยวิเคราะห์จากรายละเอียดงาน (บรรทัดเดียวจบ)
-5. ใช้ Emoji ให้สวยงาม`;
+1. สรุปเฉพาะ "งานค้าง" และ "นัดหมายวันนี้"
+2. **ห้าม** แสดงข้อความว่า "ไม่มีงาน..." ถ้าส่วนนั้นไม่มีงานให้ข้ามไปเลย
+3. ทุกรายการต้องเสนอ "ไอเดียเตรียมตัวสั้นๆ" โดยวิเคราะห์จากรายละเอียด (บรรทัดเดียวจบ)
+4. ใช้ Emoji ให้สวยงาม`;
 
   const responseText = await callGroq(prompt, systemInstruction);
   if (responseText) return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
   
-  let msg = `\n[เลขาหมู] รายการงานค้างค่ะ:\n${taskList || notionTaskList ? (taskList + '\n' + notionTaskList) : '- ไม่มีงานค้างนะคะ'}\n`;
+  let msg = `\n[เลขาหมู] รายการสำหรับวันนี้ค่ะ:\n${calendarData ? `📅 นัดหมาย:\n${calendarData}\n` : ''}${taskList || notionTaskList ? `📝 งานค้าง:\n${taskList}\n${notionTaskList}` : ''}`;
   return client.replyMessage({ replyToken, messages: [{ type: 'text', text: msg }] });
 }
 
@@ -378,13 +403,22 @@ async function replyWithAI(replyToken, userMessage) {
 async function sendPushSummary() {
   const { taskList, notionTaskList, calendarData } = await getDailySummaryData();
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงานวันนี้แบบสั้น กระชับ สวยงาม (ใช้ Emoji)\n- สรุปงานวันนี้ (เครื่อง, Notion, Calendar)\n- ทุกรายการต้องมี 'ไอเดียเตรียมตัวสั้นๆ' (1 บรรทัด)\n- ลงท้าย ค่ะ/คะ";
-  const prompt = `งาน: ${taskList}, Notion: ${notionTaskList}, ปฏิทิน: ${calendarData}`;
+  const prompt = `งาน: ${taskList || 'ไม่มี'}, Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
   let summaryText = await callGroq(prompt, systemInstruction);
-  if (!summaryText) summaryText = `อรุณสวัสดิ์ค่ะเจ้านาย! วันนี้มีรายการดังนี้ค่ะ:\n${taskList}\n${notionTaskList}\n${calendarData}`;
+  if (!summaryText) summaryText = `อรุณสวัสดิ์ค่ะเจ้านาย! วันนี้มีรายการดังนี้ค่ะ:\n${calendarData ? `📅 นัดหมาย:\n${calendarData}\n` : ''}${taskList || notionTaskList ? `📝 งานค้าง:\n${taskList}\n${notionTaskList}` : ''}`;
   await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: summaryText }] });
 }
 
 app.get('/ping', (req, res) => res.send('pong'));
+app.get('/trigger-summary', async (req, res) => {
+  try {
+    await sendPushSummary();
+    res.send('Summary sent!');
+  } catch (error) {
+    res.status(500).send(error.message);
+  }
+});
+
 
 // Sync tasks from Local to Notion automatically every hour
 cron.schedule('0 * * * *', async () => {
