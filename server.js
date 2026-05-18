@@ -126,16 +126,22 @@ const groqTools = [
 const tools = {
   create_calendar_event: async (args) => {
     try {
+      console.log('[TOOL]: create_calendar_event', args);
       const { summary, startTime, endTime } = args;
-      await createEvent(summary, startTime, endTime);
-      return { success: true };
+      const result = await createEvent(summary, startTime, endTime);
+      return { success: true, event: result };
     } catch (error) {
-      return { success: false, error: error.message };
+      console.error('[TOOL ERROR]: create_calendar_event failed:', error.message);
+      return { success: false, error: `Calendar API Error: ${error.message}. กรุณาตรวจสอบสิทธิ์การเข้าถึงหรือสถานะของแอปใน Google Cloud ค่ะ` };
     }
   },
   list_calendar_events: async () => {
     try {
+      console.log('[TOOL]: list_calendar_events');
       const events = await listUpcomingEvents();
+      if (!events || !Array.isArray(events)) {
+        return { success: true, events: [] };
+      }
       const simplified = events.map(e => {
         const start = e.start.dateTime || e.start.date;
         const end = e.end.dateTime || e.end.date;
@@ -153,7 +159,8 @@ const tools = {
       });
       return { success: true, events: simplified };
     } catch (error) {
-      return { success: false, error: error.message };
+      console.error('[TOOL ERROR]: list_calendar_events failed:', error.message);
+      return { success: false, error: `Calendar API Error: ${error.message}. เจ้านายอาจต้องรัน moo google-auth ใหม่อีกครั้ง หรือตรวจสอบสถานะแอปว่าเป็น Production หรือยังนะคะ` };
     }
   },
   add_notion_task: async (args) => {
