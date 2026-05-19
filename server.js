@@ -88,6 +88,7 @@ const groqTools = [
           startTime: { type: "string", description: "เวลาที่ต้องการให้แจ้งเตือน (ISO 8601 with +07:00 เช่น 2024-05-04T13:30:00+07:00)" },
           force: { type: "boolean", description: "บังคับจดงานแม้ว่าจะมีงานที่ชื่อคล้ายกันอยู่แล้ว (ใช้เมื่อเจ้านายยืนยัน)" },
           creator: { type: "string", description: "ชื่อผู้สั่งงาน (ระบบจะใส่ให้โดยอัตโนมัติ)" },
+          remind: { type: "boolean", description: "เปิดระบบแจ้งเตือนและปิดงานอัตโนมัติ (ต้องเป็น true หากเจ้านายสั่งให้ 'แจ้งเตือน' หรือ 'เตือนด้วย')" },
         },
         required: ["title"],
       },
@@ -122,6 +123,7 @@ const groqTools = [
           status: { type: "string", enum: ["To Do", "In Progress", "Done"], description: "สถานะใหม่" },
           priority: { type: "string", enum: ["Low", "Medium", "High"], description: "ระดับความสำคัญใหม่" },
           startTime: { type: "string", description: "เวลาแจ้งเตือนใหม่ (ISO 8601)" },
+          remind: { type: "boolean", description: "เปิด/ปิด ระบบแจ้งเตือนและปิดงานอัตโนมัติ" },
         },
         required: ["pageId"],
       },
@@ -291,7 +293,7 @@ const tools = {
   add_notion_task: async (args) => {
     try {
       console.log('[TOOL]: add_notion_task (Smart Check)', args);
-      const { title, description, priority, startTime, force, creator } = args;
+      const { title, description, priority, startTime, force, creator, remind } = args;
 
       // Smart Check: Existing Task Detection
       if (!force) {
@@ -311,7 +313,7 @@ const tools = {
         }
       }
 
-      const result = await addNotionTask(title, description, priority, startTime, creator);
+      const result = await addNotionTask(title, description, priority, startTime, creator, remind);
       return { success: true, url: result.url };
     } catch (error) {
       return { success: false, error: "Notion error: " + error.message };
@@ -328,13 +330,14 @@ const tools = {
   update_notion_task: async (args) => {
     try {
       console.log('[TOOL]: update_notion_task', args);
-      const { pageId, title, description, status, priority, startTime } = args;
+      const { pageId, title, description, status, priority, startTime, remind } = args;
       await updateNotionTask(pageId, { 
         title, 
         description, 
         status, 
         priority, 
-        date: startTime 
+        date: startTime,
+        remind
       });
       return { success: true };
     } catch (error) {
@@ -641,7 +644,7 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 
 เงื่อนไขและลำดับความสำคัญ (Smarter Logic):
 1. สำหรับการ "ลงงาน" หรือ "จดบันทึก":
-   - **สำคัญมาก**: หากเจ้านายสั่งงานที่มีการระบุให้ "แจ้งเตือน" ให้ใช้ add_notion_task เท่านั้น
+   - **สำคัญมาก**: หากเจ้านายสั่งงานที่มีการระบุให้ "แจ้งเตือน" ให้ใช้ add_notion_task เท่านั้น โดยต้องตั้งค่า **remind: true** เพื่อเปิดระบบแจ้งเตือนและปิดงานอัตโนมัติ
    - หากเจ้านายระบุเวลา ให้ใส่เวลานั้นลงใน startTime และระบุเวลาไทยในชื่อหัวข้องาน เช่น "[บ่ายครึ่ง] ประชุม"
    - **บันทึกผู้สั่งงาน**: ทุกครั้งที่ใช้ add_notion_task ให้ใส่ชื่อผู้สั่งงาน (${userProfile.displayName}) ลงในช่อง creator ด้วยเสมอ
    - **ระบบ Smart Check**: หาก Tool แจ้งว่ามีงานซ้ำ (duplicate: true) ให้ถามเจ้านายก่อนว่าต้องการจดทับ/จดเพิ่ม หรือไม่ หากเจ้านายยืนยันให้ใช้ force: true
@@ -654,6 +657,7 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
      1. เรียกใช้ search_notion_task โดยระบุชื่อหัวข้องานหรือคีย์เวิร์ดที่เจ้านายสั่ง เพื่อหา ID (pageId) ที่ถูกต้อง
      2. เมื่อได้ ID มาแล้ว จึงเรียกใช้ update_notion_task หรือ delete_notion_task
      * ห้ามใช้ชื่อหัวข้องานเป็น pageId โดยตรงเด็ดขาด เพราะ Notion ต้องการ UUID เท่านั้น
+   - **การแจ้งเตือน**: สามารถสั่งให้เลขาเปิด/ปิดแจ้งเตือนงานที่มีอยู่แล้วได้โดยการส่ง remind: true/false ผ่าน update_notion_task
 4. การวิเคราะห์: ทุกครั้งที่มีนัดหรือแจ้งเตือน ต้องสรุปใจความและเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
 
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)
@@ -697,7 +701,7 @@ async function checkNotionReminders() {
     const now = new Date();
     
     for (const task of tasks) {
-      if (!task.date) continue;
+      if (!task.date || !task.remind) continue; // Only process if remind is true
       
       const taskTime = parseISO(task.date);
       const diffMinutes = differenceInMinutes(taskTime, now);
@@ -713,13 +717,15 @@ async function checkNotionReminders() {
       }
       
       // 2. Remind at exact time and mark as Done
-      if (diffMinutes <= 0 && task.status !== 'Done') {
+      if (diffMinutes <= 0 && task.status !== 'Done' && !notifiedEvents.has(`notion-done-${task.id}`)) {
         const msg = `🔔 [ถึงเวลาแล้ว] ได้เวลาทำเรื่อง "${task.title}" แล้วค่ะเจ้านาย! (เลขาปรับสถานะเป็น Done ให้เรียบร้อยค่ะ)`;
         await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: msg }] });
-        await updateNotionTask(task.id, 'Done');
+        await updateNotionTask(task.id, { status: 'Done' });
         
+        notifiedEvents.add(`notion-done-${task.id}`);
         // Clean up tracking
         notifiedEvents.delete(`notion-5min-${task.id}`);
+        setTimeout(() => notifiedEvents.delete(`notion-done-${task.id}`), 60 * 60 * 1000);
       }
     }
   } catch (error) {
