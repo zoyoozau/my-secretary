@@ -46,6 +46,37 @@ const groqTools = [
   {
     type: "function",
     function: {
+      name: "update_calendar_event",
+      description: "อัปเดตหรือเลื่อนนัดหมายเดิมใน Google Calendar",
+      parameters: {
+        type: "object",
+        properties: {
+          eventId: { type: "string", description: "ID ของนัดหมายที่ต้องการอัปเดต" },
+          summary: { type: "string", description: "หัวข้อนัดหมายใหม่" },
+          startTime: { type: "string", description: "เวลาเริ่มใหม่ (ISO 8601 with +07:00)" },
+          endTime: { type: "string", description: "เวลาจบใหม่ (ISO 8601 with +07:00)" },
+        },
+        required: ["eventId", "summary", "startTime", "endTime"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_calendar_event",
+      description: "ยกเลิกหรือลบนัดหมายใน Google Calendar",
+      parameters: {
+        type: "object",
+        properties: {
+          eventId: { type: "string", description: "ID ของนัดหมายที่ต้องการลบ" },
+        },
+        required: ["eventId"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
       name: "add_notion_task",
       description: "เพิ่มงานใหม่หรือโปรเจคใหม่ลงใน Notion",
       parameters: {
@@ -58,6 +89,21 @@ const groqTools = [
           force: { type: "boolean", description: "บังคับจดงานแม้ว่าจะมีงานที่ชื่อคล้ายกันอยู่แล้ว (ใช้เมื่อเจ้านายยืนยัน)" },
         },
         required: ["title"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_free_slots",
+      description: "หาช่วงเวลาว่างใน Google Calendar สำหรับวันที่ระบุ",
+      parameters: {
+        type: "object",
+        properties: {
+          date: { type: "string", description: "วันที่ต้องการหา (YYYY-MM-DD เช่น 2024-05-04)" },
+          durationMinutes: { type: "number", description: "ระยะเวลาที่ต้องการ (นาที) เช่น 60" },
+        },
+        required: ["date"],
       },
     }
   },
@@ -111,6 +157,78 @@ const tools = {
       return { success: false, error: `Calendar API Error: ${error.message}` };
     }
   },
+  update_calendar_event: async (args) => {
+    try {
+      console.log('[TOOL]: update_calendar_event', args);
+      const { eventId, summary, startTime, endTime } = args;
+      const result = await require('./lib/calendar').updateEvent(eventId, summary, startTime, endTime);
+      return { success: true, event: result };
+    } catch (error) {
+      console.error('[TOOL ERROR]: update_calendar_event failed:', error.message);
+      return { success: false, error: `Calendar API Error: ${error.message}` };
+    }
+  },
+  delete_calendar_event: async (args) => {
+    try {
+      console.log('[TOOL]: delete_calendar_event', args);
+      const { eventId } = args;
+      await require('./lib/calendar').deleteEvent(eventId);
+      return { success: true };
+    } catch (error) {
+      console.error('[TOOL ERROR]: delete_calendar_event failed:', error.message);
+      return { success: false, error: `Calendar API Error: ${error.message}` };
+    }
+  },
+  get_free_slots: async (args) => {
+    try {
+      console.log('[TOOL]: get_free_slots', args);
+      const { date, durationMinutes = 30 } = args;
+      const events = await listUpcomingEvents();
+      
+      // Filter events for the requested day (Bangkok Time)
+      const targetDay = date; // YYYY-MM-DD
+      const dayEvents = events.filter(e => {
+        const start = e.start.dateTime || e.start.date;
+        return formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'yyyy-MM-dd') === targetDay;
+      }).sort((a, b) => {
+        const startA = parseISO(a.start.dateTime || a.start.date);
+        const startB = parseISO(b.start.dateTime || b.start.date);
+        return startA - startB;
+      });
+
+      // Business Hours: 08:00 - 18:00
+      const workStart = parseISO(`${targetDay}T08:00:00+07:00`);
+      const workEnd = parseISO(`${targetDay}T18:00:00+07:00`);
+      
+      const freeSlots = [];
+      let lastEnd = workStart;
+
+      for (const event of dayEvents) {
+        const eventStart = parseISO(event.start.dateTime || event.start.date);
+        const eventEnd = parseISO(event.end.dateTime || event.end.date);
+
+        if (differenceInMinutes(eventStart, lastEnd) >= durationMinutes) {
+          freeSlots.push({
+            start: formatInTimeZone(lastEnd, 'Asia/Bangkok', 'HH:mm'),
+            end: formatInTimeZone(eventStart, 'Asia/Bangkok', 'HH:mm')
+          });
+        }
+        if (eventEnd > lastEnd) lastEnd = eventEnd;
+      }
+
+      if (differenceInMinutes(workEnd, lastEnd) >= durationMinutes) {
+        freeSlots.push({
+          start: formatInTimeZone(lastEnd, 'Asia/Bangkok', 'HH:mm'),
+          end: formatInTimeZone(workEnd, 'Asia/Bangkok', 'HH:mm')
+        });
+      }
+
+      return { success: true, date: targetDay, freeSlots };
+    } catch (error) {
+      console.error('[TOOL ERROR]: get_free_slots failed:', error.message);
+      return { success: false, error: error.message };
+    }
+  },
   list_calendar_events: async () => {
     try {
       console.log('[TOOL]: list_calendar_events');
@@ -123,7 +241,12 @@ const tools = {
         const end = e.end.dateTime || e.end.date;
         const startThai = formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
         const endThai = formatInTimeZone(parseISO(end), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
-        return { summary: e.summary, start: startThai, end: endThai };
+        return { 
+          id: e.id, // Important for updates/deletes
+          summary: e.summary, 
+          start: startThai, 
+          end: endThai 
+        };
       });
       return { success: true, events: simplified };
     } catch (error) {
@@ -460,9 +583,10 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
    - **สำคัญมาก**: หากเจ้านายสั่งงานที่มีการระบุให้ "แจ้งเตือน" ให้ใช้ add_notion_task เท่านั้น
    - หากเจ้านายระบุเวลา ให้ใส่เวลานั้นลงใน startTime และระบุเวลาไทยในชื่อหัวข้องาน เช่น "[บ่ายครึ่ง] ประชุม"
    - **ระบบ Smart Check**: หาก Tool แจ้งว่ามีงานซ้ำ (duplicate: true) ให้ถามเจ้านายก่อนว่าต้องการจดทับ/จดเพิ่ม หรือไม่ หากเจ้านายยืนยันให้ใช้ force: true
-2. สำหรับการ "เพิ่มนัดหมาย" (Google Calendar):
-   - **ระบบ Conflict Check**: หาก Tool แจ้งว่ามีนัดซ้อน (conflict: true) ให้แจ้งชื่อนัดที่ซ้อนให้เจ้านายทราบ และถามว่ายังต้องการลงนัดอยู่หรือไม่
-   - หากเจ้านายยืนยันนัดซ้อน ให้เรียกใช้ create_calendar_event อีกครั้ง (ระบบจะอนุญาตถ้าไม่มีการเปลี่ยนแปลงค่า)
+2. สำหรับการจัดการปฏิทิน (Google Calendar):
+   - **ระบบ Conflict Check**: หากจะเพิ่มนัดใหม่แล้ว Tool แจ้งว่ามีนัดซ้อน (conflict: true) ให้แจ้งชื่อนัดที่ซ้อนให้เจ้านายทราบ และถามความสมัครใจก่อน
+   - **ระบบ Free-Time Finder**: หากเจ้านายถามหาเวลาว่าง หรือให้แนะนำเวลา ให้ใช้ get_free_slots เพื่อค้นหาช่วงที่ว่างในช่วงเวลาทำงาน (08:00 - 18:00) แล้วนำเสนอให้เจ้านายเลือก
+   - **ระบบ Reschedule/Cancel**: หากเจ้านายสั่ง "เลื่อนนัด" หรือ "ยกเลิกนัด" ให้ใช้ list_calendar_events เพื่อหา ID ของนัดนั้นก่อน แล้วจึงเรียกใช้ update_calendar_event หรือ delete_calendar_event ตามลำดับ
 3. การวิเคราะห์: ทุกครั้งที่มีนัดหรือแจ้งเตือน ต้องสรุปใจความและเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
 
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)
