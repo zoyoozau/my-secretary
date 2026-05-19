@@ -3,7 +3,6 @@ const express = require('express');
 const { middleware, messagingApi } = require('@line/bot-sdk');
 const cron = require('node-cron');
 const { getConfig } = require('./lib/config');
-const { listTasks } = require('./lib/storage');
 const { listUpcomingEvents, createEvent } = require('./lib/calendar');
 const { addNotionTask, listPendingNotionTasks, updateNotionTask, deleteNotionTask } = require('./lib/notion');
 const { searchMemory, storeInteraction, getWakeUpContext } = require('./lib/memory');
@@ -58,53 +57,6 @@ const groqTools = [
         },
         required: ["title"],
       },
-    }
-  },
-  {
-    type: "function",
-    function: {
-      name: "add_local_task",
-      description: "เพิ่มงานใหม่ลงในระบบจัดเก็บข้อมูลในเครื่อง (Local Storage)",
-      parameters: {
-        type: "object",
-        properties: {
-          title: { type: "string", description: "ชื่อหัวข้องาน" },
-          time: { type: "string", description: "เวลาที่ต้องทำ (รูปแบบ HH:mm เช่น 09:00)" },
-          priority: { type: "string", enum: ["low", "medium", "high"], description: "ระดับความสำคัญ" },
-        },
-        required: ["title"],
-      },
-    }
-  },
-  {
-    type: "function",
-    function: {
-      name: "list_pending_notion_tasks",
-      description: "ดูรายการงานค้างหรืองานทั้งหมดที่ยังทำไม่เสร็จใน Notion",
-      parameters: { type: "object", properties: {} },
-    }
-  },
-  {
-    type: "function",
-    function: {
-      name: "update_notion_task",
-      description: "อัปเดตสถานะงานใน Notion (เช่น เปลี่ยนเป็น Done)",
-      parameters: {
-        type: "object",
-        properties: {
-          pageId: { type: "string", description: "ID ของหน้าที่ต้องการอัปเดต" },
-          status: { type: "string", enum: ["To Do", "In Progress", "Done"], description: "สถานะใหม่" },
-        },
-        required: ["pageId", "status"],
-      },
-    }
-  },
-  {
-    type: "function",
-    function: {
-      name: "sync_tasks_to_notion",
-      description: "ซิงค์งานที่บันทึกไว้ในเครื่องขึ้นไปที่ Notion",
-      parameters: { type: "object", properties: {} },
     }
   },
   {
@@ -169,17 +121,7 @@ const tools = {
       const result = await addNotionTask(title, description, priority);
       return { success: true, url: result.url };
     } catch (error) {
-      return { success: false, error: "Notion error: " + error.message + ". แนะนำให้ลองบันทึกด้วย add_local_task แทนค่ะ" };
-    }
-  },
-  add_local_task: async (args) => {
-    try {
-      const { title, time, priority } = args;
-      const { addTask } = require('./lib/storage');
-      addTask({ title, time, priority: priority || 'medium' });
-      return { success: true, message: "บันทึกลงเครื่องเรียบร้อยแล้วค่ะ" };
-    } catch (error) {
-      return { success: false, error: error.message };
+      return { success: false, error: "Notion error: " + error.message };
     }
   },
   list_pending_notion_tasks: async () => {
@@ -195,15 +137,6 @@ const tools = {
       const { pageId, status } = args;
       await updateNotionTask(pageId, status);
       return { success: true };
-    } catch (error) {
-      return { success: false, error: error.message };
-    }
-  },
-  sync_tasks_to_notion: async () => {
-    try {
-      const { syncLocalTasksToNotion } = require('./lib/notion');
-      const result = await syncLocalTasksToNotion();
-      return { success: true, synced: result.synced, message: `ซิงค์งานสำเร็จ ${result.synced} รายการค่ะ` };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -401,7 +334,6 @@ async function handleImageEvent(event) {
 }
 
 async function getDailySummaryData() {
-  const localTasks = listTasks().filter(t => !t.completed);
   let notionTasks = [];
   let calendarEvents = [];
   
@@ -427,7 +359,6 @@ async function getDailySummaryData() {
   }
 
   // Include description for AI to provide better preparation ideas
-  const taskList = localTasks.map(t => `- ${t.title}${t.time ? ` [${t.time}]` : ''}${t.description ? ` (รายละเอียด: ${t.description})` : ''}`).join('\n');
   const notionTaskList = notionTasks.map(t => `- [${t.priority}] ${t.title}${t.description ? ` (รายละเอียด: ${t.description})` : ''}`).join('\n');
   const calendarData = calendarEvents.map(e => {
     const start = e.start.dateTime || e.start.date;
@@ -435,15 +366,14 @@ async function getDailySummaryData() {
     return `- ${e.summary} [${timeStr}]`;
   }).join('\n');
 
-  return { taskList, notionTaskList, calendarData };
+  return { notionTaskList, calendarData };
 }
 
 async function replySummary(replyToken) {
   const data = await getDailySummaryData();
-  const { taskList, notionTaskList, calendarData } = data;
+  const { notionTaskList, calendarData } = data;
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ";
   const prompt = `ข้อมูลงานค้างและนัดหมายปัจจุบัน:
-งานในเครื่อง: ${taskList || 'ไม่มี'}
 งาน Notion: ${notionTaskList || 'ไม่มี'}
 นัดหมายวันนี้: ${calendarData || 'ไม่มี'}
 
@@ -456,7 +386,7 @@ async function replySummary(replyToken) {
   const responseText = await callGroq(prompt, systemInstruction);
   if (responseText) return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
   
-  let msg = `\n[เลขาหมู] รายการสำหรับวันนี้ค่ะ:\n${calendarData ? `📅 นัดหมาย:\n${calendarData}\n` : ''}${taskList || notionTaskList ? `📝 งานค้าง:\n${taskList}\n${notionTaskList}` : ''}`;
+  let msg = `\n[เลขาหมู] รายการสำหรับวันนี้ค่ะ:\n${calendarData ? `📅 นัดหมาย:\n${calendarData}\n` : ''}${notionTaskList ? `📝 งานค้าง:\n${notionTaskList}` : ''}`;
   return client.replyMessage({ replyToken, messages: [{ type: 'text', text: msg }] });
 }
 
@@ -469,7 +399,7 @@ async function replyWithAI(replyToken, userMessage) {
   const wakeUpContext = getWakeUpContext();
 
   const systemInstruction = `คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' 
-ความสามารถ: จัดการ Google Calendar, Notion และ Local Storage (งานในเครื่อง) ได้ผ่านเครื่องมือที่กำหนดให้
+ความสามารถ: จัดการ Google Calendar และ Notion ได้ผ่านเครื่องมือที่กำหนดให้
 
 บริบทจากความจำ (MemPalace):
 ${memoryContext || '(ไม่มีข้อมูลในความจำที่เกี่ยวข้อง)'}
@@ -479,13 +409,11 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 
 เงื่อนไขและลำดับความสำคัญ:
 1. สำหรับการ "ลงงาน" หรือ "จดบันทึก":
-   - หากเจ้านายสั่งงานที่มีรายละเอียดเยอะ หรือเป็นโปรเจกต์ ให้พยายามใช้ add_notion_task ก่อน
-   - หาก Notion ไม่ได้ตั้งค่าหรือเกิดข้อผิดพลาด (Error) ให้สลับไปใช้ add_local_task ทันทีโดยไม่ต้องถามซ้ำ
-   - หากเป็นงานด่วนที่มีระบุเวลาชัดเจน (เช่น 09:00) สามารถใช้ add_local_task ได้เลย
+   - ให้พยายามใช้ add_notion_task เป็นหลัก
 2. สำหรับการ "เพิ่มนัดหมาย" (Google Calendar):
    - หากเจ้านายไม่ได้ระบุปี ให้ใช้ "ปีปัจจุบัน" จากเวลาปัจจุบันที่กำหนดให้เสมอ ห้ามเดาเป็นปีในอดีต
 3. หากคำสั่งมีความซับซ้อน (เช่น มีหลายชื่อ หลายเบอร์โทร):
-   - ให้สรุปข้อมูลให้ครบถ้วนในช่อง description (สำหรับ Notion) หรือรวมไว้ในชื่อ title (สำหรับ Local)
+   - ให้สรุปข้อมูลให้ครบถ้วนในช่อง description (สำหรับ Notion)
 4. หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
 5. หากต้องการอัปเดตหรือลบงานใน Notion แต่ยังไม่มี pageId ให้เรียกใช้ list_pending_notion_tasks ก่อนเสมอ ห้ามเดา ID
 6. หากเจ้านายบอกว่างานซ้ำกัน ให้ดึงรายการมาดู แล้วลบอันที่ซ้ำออกให้เหลือเพียงอันเดียวที่ข้อมูลครบที่สุด
@@ -503,11 +431,11 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 }
 
 async function sendPushSummary() {
-  const { taskList, notionTaskList, calendarData } = await getDailySummaryData();
-  const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงานวันนี้แบบสั้น กระชับ สวยงาม (ใช้ Emoji)\n- สรุปงานวันนี้ (เครื่อง, Notion, Calendar)\n- ทุกรายการต้องมี 'ไอเดียเตรียมตัวสั้นๆ' (1 บรรทัด)\n- ลงท้าย ค่ะ/คะ";
-  const prompt = `งาน: ${taskList || 'ไม่มี'}, Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
+  const { notionTaskList, calendarData } = await getDailySummaryData();
+  const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงานวันนี้แบบสั้น กระชับ สวยงาม (ใช้ Emoji)\n- สรุปงานวันนี้ (Notion, Calendar)\n- ทุกรายการต้องมี 'ไอเดียเตรียมตัวสั้นๆ' (1 บรรทัด)\n- ลงท้าย ค่ะ/คะ";
+  const prompt = `Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
   let summaryText = await callGroq(prompt, systemInstruction);
-  if (!summaryText) summaryText = `อรุณสวัสดิ์ค่ะเจ้านาย! วันนี้มีรายการดังนี้ค่ะ:\n${calendarData ? `📅 นัดหมาย:\n${calendarData}\n` : ''}${taskList || notionTaskList ? `📝 งานค้าง:\n${taskList}\n${notionTaskList}` : ''}`;
+  if (!summaryText) summaryText = `อรุณสวัสดิ์ค่ะเจ้านาย! วันนี้มีรายการดังนี้ค่ะ:\n${calendarData ? `📅 นัดหมาย:\n${calendarData}\n` : ''}${notionTaskList ? `📝 งานค้าง:\n${notionTaskList}` : ''}`;
   await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: summaryText }] });
 }
 
@@ -522,22 +450,7 @@ app.get('/trigger-summary', async (req, res) => {
 });
 
 
-// Sync tasks from Local to Notion automatically every hour
-cron.schedule('0 * * * *', async () => {
-  try {
-    const { syncLocalTasksToNotion } = require('./lib/notion');
-    await syncLocalTasksToNotion();
-    console.log('[Cron] Auto-synced local tasks to Notion.');
-  } catch (error) {
-    console.error('[Cron Error] Sync failed:', error.message);
-  }
-}, { timezone: "Asia/Bangkok" });
-
 cron.schedule('0 8 * * *', async () => {
-  try {
-    const { syncLocalTasksToNotion } = require('./lib/notion');
-    await syncLocalTasksToNotion();
-  } catch (e) {}
   await sendPushSummary();
 }, { timezone: "Asia/Bangkok" });
 

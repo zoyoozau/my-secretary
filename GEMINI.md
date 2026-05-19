@@ -44,17 +44,13 @@
 - **`update_notion_task`**: อัปเดตสถานะงาน (To Do, In Progress, Done)
 - **`delete_notion_task`**: ลบงาน (Archive) ออกจาก Notion
 
-### 4. Local Task Management (`lib/storage.js`)
-- **`addTask`, `listTasks`, `updateTask`, `removeTask`**: จัดการงานที่บันทึกไว้ในไฟล์ JSON ท้องถิ่น
-- **`sync`**: ซิงค์งานจากเครื่องขึ้น GitHub เพื่อใช้กับ GitHub Actions
-
-### 5. MemPalace Integration (`lib/memory.js`)
+### 4. MemPalace Integration (`lib/memory.js`)
 - **`searchMemory`**: ค้นหาข้อมูลจากความจำระยะยาว (Long-term Memory) โดยใช้ Semantic Search
 - **`getWakeUpContext`**: ดึงบริบทโครงการพื้นฐาน (L0/L1) เพื่อให้ AI เข้าใจโครงสร้างและประวัติเบื้องต้น
 - **`storeInteraction`**: บันทึกการสนทนาระหว่างเจ้านายและเลขาลงในความจำ (Mine) เพื่อให้จำได้ในระยะยาว
 - **Storage**: เก็บข้อมูลแบบ Local 100% ในเครื่อง (SQLite + ChromaDB)
 
-### 6. Automated Systems (Cron & Webhook)
+### 5. Automated Systems (Cron & Webhook)
 - **Daily Summary (08:00)**: สรุปงานทุกเช้าผ่าน LINE
 - **15-min Reminder**: แจ้งเตือนนัดหมายล่วงหน้า 15 นาที พร้อมไอเดียเตรียมตัว
 - **Webhook Handler**: แยกแยะคำถาม "งานค้าง" (แสดงเฉพาะงาน) และ "คำถามทั่วไป" (ใช้ AI + Tools)
