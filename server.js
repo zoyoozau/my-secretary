@@ -9,6 +9,11 @@ const { searchMemory, storeInteraction, getWakeUpContext } = require('./lib/memo
 const { isToday, parseISO, format, differenceInMinutes } = require('date-fns');
 const { formatInTimeZone } = require('date-fns-tz');
 const axios = require('axios');
+const FormData = require('form-data');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { createSummaryFlex } = require('./lib/flex');
 
 const app = express();
 const config = getConfig();
@@ -365,6 +370,36 @@ const tools = {
   }
 };
 
+async function transcribeAudio(audioBuffer) {
+  if (!config.groqApiKey) return null;
+
+  try {
+    const tempFilePath = path.join(os.tmpdir(), `audio_${Date.now()}.m4a`);
+    fs.writeFileSync(tempFilePath, audioBuffer);
+
+    const form = new FormData();
+    form.append('file', fs.createReadStream(tempFilePath));
+    form.append('model', 'whisper-large-v3');
+    form.append('language', 'th');
+    form.append('response_format', 'json');
+
+    const response = await axios.post('https://api.groq.com/openai/v1/audio/transcriptions', form, {
+      headers: {
+        ...form.getHeaders(),
+        'Authorization': `Bearer ${config.groqApiKey}`
+      }
+    });
+
+    // Clean up
+    fs.unlinkSync(tempFilePath);
+
+    return response.data.text;
+  } catch (error) {
+    console.error('[STT Error]:', error.response ? JSON.stringify(error.response.data) : error.message);
+    return null;
+  }
+}
+
 async function callGroq(prompt, systemInstruction = "", useTools = false) {
   if (!config.groqApiKey) {
     console.warn('[AI WARNING]: Groq API Key is missing.');
@@ -497,7 +532,15 @@ app.post('/webhook', middleware(lineConfig), (req, res) => {
 });
 
 async function handleEvent(event) {
+  if (event.type === 'postback') {
+    return handlePostbackEvent(event);
+  }
+
   if (event.type !== 'message') return;
+
+  if (event.message.type === 'audio') {
+    return handleAudioEvent(event);
+  }
 
   if (event.message.type === 'image') {
     return handleImageEvent(event);
@@ -523,6 +566,65 @@ async function handleEvent(event) {
 
     // General questions including "What's on for tomorrow/today" goes through AI with tools
     return replyWithAI(event.replyToken, userMessage, userProfile);
+  }
+}
+
+async function handleAudioEvent(event) {
+  try {
+    console.log('--- PROCESSING AUDIO MESSAGE ---');
+    const stream = await contentClient.getMessageContent(event.message.id);
+    
+    const chunks = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk);
+    }
+    const buffer = Buffer.concat(chunks);
+    
+    const transcription = await transcribeAudio(buffer);
+    if (transcription) {
+      console.log(`[STT]: ${transcription}`);
+      
+      let userProfile = { displayName: 'เจ้านาย (ไม่ระบุชื่อ)' };
+      try {
+        userProfile = await client.getProfile(event.source.userId);
+      } catch (e) {}
+
+      // Treat transcription as text message
+      return replyWithAI(event.replyToken, transcription, userProfile);
+    } else {
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: 'ขออภัยค่ะ เลขาแกะเทปเสียงนี้ไม่ได้ค่ะ ลองพูดใหม่อีกทีนะคะ' }]
+      });
+    }
+  } catch (error) {
+    console.error('[HandleAudio Error]:', error.message);
+    return client.replyMessage({
+      replyToken: event.replyToken,
+      messages: [{ type: 'text', text: 'เลขาได้รับเสียงแล้วค่ะ แต่มีปัญหาทางเทคนิคในการประมวลผลค่ะ' }]
+    });
+  }
+}
+
+async function handlePostbackEvent(event) {
+  const data = new URLSearchParams(event.postback.data);
+  const action = data.get('action');
+
+  if (action === 'done_task') {
+    const pageId = data.get('id');
+    try {
+      await updateNotionTask(pageId, { status: 'Done' });
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: 'รับทราบค่ะ! เลขาปรับสถานะงานนี้เป็น Done ให้เรียบร้อยแล้วค่ะ ✨' }]
+      });
+    } catch (error) {
+      console.error('[Postback Error]:', error.message);
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: 'ขออภัยค่ะ มีข้อผิดพลาดในการอัปเดตสถานะงานค่ะ' }]
+      });
+    }
   }
 }
 
@@ -579,7 +681,6 @@ async function getDailySummaryData() {
     console.error('Error fetching Calendar events:', e.message);
   }
 
-  // Include description for AI to provide better preparation ideas
   const notionTaskList = notionTasks.map(t => `- [${t.priority}] ${t.title}${t.description ? ` (รายละเอียด: ${t.description})` : ''}`).join('\n');
   const calendarData = calendarEvents.map(e => {
     const start = e.start.dateTime || e.start.date;
@@ -587,12 +688,12 @@ async function getDailySummaryData() {
     return `- ${e.summary} [${timeStr}]`;
   }).join('\n');
 
-  return { notionTaskList, calendarData };
+  return { notionTaskList, calendarData, rawNotionTasks: notionTasks, rawCalendarEvents: calendarEvents };
 }
 
 async function replySummary(replyToken) {
   const data = await getDailySummaryData();
-  const { notionTaskList, calendarData } = data;
+  const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ";
   const prompt = `ข้อมูลงานค้างและนัดหมายปัจจุบัน:
 งาน Notion: ${notionTaskList || 'ไม่มี'}
@@ -605,10 +706,17 @@ async function replySummary(replyToken) {
 4. ใช้ Emoji ให้สวยงาม`;
 
   const responseText = await callGroq(prompt, systemInstruction);
-  if (responseText) return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
+  const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents);
   
-  let msg = `\n[เลขาหมู] รายการสำหรับวันนี้ค่ะ:\n${calendarData ? `📅 นัดหมาย:\n${calendarData}\n` : ''}${notionTaskList ? `📝 งานค้าง:\n${notionTaskList}` : ''}`;
-  return client.replyMessage({ replyToken, messages: [{ type: 'text', text: msg }] });
+  const messages = [];
+  if (responseText) {
+    messages.push({ type: 'text', text: responseText });
+  } else {
+    messages.push({ type: 'text', text: 'รายการสำหรับวันนี้ค่ะเจ้านาย' });
+  }
+  messages.push(flexMessage);
+
+  return client.replyMessage({ replyToken, messages });
 }
 
 async function replyWithAI(replyToken, userMessage, userProfile) {
@@ -673,12 +781,22 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 }
 
 async function sendPushSummary() {
-  const { notionTaskList, calendarData } = await getDailySummaryData();
+  const data = await getDailySummaryData();
+  const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงานวันนี้แบบสั้น กระชับ สวยงาม (ใช้ Emoji)\n- สรุปงานวันนี้ (Notion, Calendar)\n- ทุกรายการต้องมี 'ไอเดียเตรียมตัวสั้นๆ' (1 บรรทัด)\n- ลงท้าย ค่ะ/คะ";
   const prompt = `Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
   let summaryText = await callGroq(prompt, systemInstruction);
-  if (!summaryText) summaryText = `อรุณสวัสดิ์ค่ะเจ้านาย! วันนี้มีรายการดังนี้ค่ะ:\n${calendarData ? `📅 นัดหมาย:\n${calendarData}\n` : ''}${notionTaskList ? `📝 งานค้าง:\n${notionTaskList}` : ''}`;
-  await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: summaryText }] });
+  
+  const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents);
+  const messages = [];
+  if (summaryText) {
+    messages.push({ type: 'text', text: summaryText });
+  } else {
+    messages.push({ type: 'text', text: 'อรุณสวัสดิ์ค่ะเจ้านาย! รายการสำหรับวันนี้ค่ะ' });
+  }
+  messages.push(flexMessage);
+
+  await client.pushMessage({ to: config.userId, messages });
 }
 
 app.get('/ping', (req, res) => res.send('pong'));

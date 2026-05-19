@@ -8,10 +8,13 @@
 2.  **Google Calendar (Add)**: สามารถจดบันทึกนัดหมายใหม่ลงปฏิทินได้ทันทีเมื่อเจ้านายสั่ง
 3.  **Daily Summary (08:00)**: ทักหาเจ้านายทุกเช้าเวลา 08:00 น. เพื่อสรุปนัดหมายและงานค้างทั้งหมด
 4.  **Proactive Ideas**: สำหรับทุกๆ นัดหมายหรืองานค้าง ต้องเสนอ "ไอเดียเตรียมตัวสั้นๆ" (Meeting Prep) เสมอ
-5.  **Concise Persona**: ตอบเป็นผู้หญิง (ค่ะ/คะ) เป็นกันเอง แต่ต้อง "กระชับ ได้ใจความ ไม่เวิ่นเว้อ"
-6.  **Notion Management**: สามารถจดงานใหม่ลง Notion และดึงรายการงานค้าง (Pending Tasks) มาแสดงได้
+5. **Rich Experience**:
+    - **Voice Commands**: สามารถรับข้อความเสียง และใช้ Groq Whisper แปลงเป็นข้อความเพื่อสั่งงานได้ทันที
+    - **Flex Messages**: แสดงผลรายการงานและนัดหมายในรูปแบบการ์ดที่สวยงาม พร้อมปุ่มกดโต้ตอบได้
+    - **Interactive Buttons**: มีปุ่ม [✅ เสร็จแล้ว] บนการ์ดงาน Notion เพื่ออัปเดตสถานะเป็น Done ได้ทันทีโดยไม่ต้องพิมพ์
 
 ## 🚀 Workflow Mandates
+
 
 - **Auto-Deployment**: เมื่อทำการแก้ไขโค้ดหรือเพิ่มฟีเจอร์เสร็จสิ้นในแต่ละขั้นตอน ให้ทำการ `git add`, `git commit` และ `git push` ขึ้น GitHub ทันทีโดยไม่ต้องขออนุญาตซ้ำ เพื่อให้ระบบพร้อมใช้งานเสมอ
 - **Commit Message**: ใช้คำอธิบายที่ชัดเจนและสื่อถึงสิ่งที่แก้ไข (เช่น `feat: ...`, `fix: ...`)
@@ -27,11 +30,12 @@
 
 ผมได้บันทึกฟังก์ชันทั้งหมดของระบบไว้ในหน่วยความจำถาวร เพื่อให้มั่นใจว่าการพัฒนาต่อยอดจะไม่ทำให้ความสามารถเดิมสูญหาย:
 
-### 1. AI Engine (Groq Llama 3.3)
+### 1. AI Engine (Groq Llama 3.3 & Whisper)
 - **Primary Model**: `llama-3.3-70b-versatile` ผ่าน Groq
+- **STT Model**: `whisper-large-v3` สำหรับแปลงข้อความเสียงเป็นข้อความไทย
 - **Gemini Status**: ระงับการใช้งานชั่วคราวเนื่องจากข้อจำกัดด้าน Limit
 - **`callGroq`**: ระบบคุยกับ AI หลัก รองรับ **Multi-turn Tool Calling** (สูงสุด 5 รอบ)
-- **Logging**: ระบบบันทึกการทำงานอย่างละเอียดใน Render Logs
+- **`transcribeAudio`**: ระบบแปลงเสียงเป็นข้อความ รองรับภาษาไทย
 
 ### 2. Google Calendar Integration (`lib/calendar.js`)
 - **`list_calendar_events`**: ดึงรายการนัดหมาย พร้อมแปลงเป็น Timezone **Asia/Bangkok**
@@ -53,10 +57,12 @@
 - **Storage**: เก็บข้อมูลแบบ Local 100% ในเครื่อง (SQLite + ChromaDB)
 
 ### 5. Automated Systems (Cron & Webhook)
-- **Daily Summary (08:00)**: สรุปงานทุกเช้าผ่าน LINE
+- **Daily Summary (08:00)**: สรุปงานทุกเช้าผ่าน LINE ในรูปแบบ **Flex Message**
 - **15-min Reminder**: แจ้งเตือนนัดหมายล่วงหน้า 15 นาที พร้อมไอเดียเตรียมตัว
-- **Webhook Handler**: แยกแยะคำถาม "งานค้าง" (แสดงเฉพาะงาน) และ "คำถามทั่วไป" (ใช้ AI + Tools)
-- **`getDailySummaryData`**: รวบรวมข้อมูลงานจากทุกแหล่งพร้อมรายละเอียด (Description) เพื่อให้ AI วิเคราะห์ไอเดีย
+- **Webhook Handler**: 
+  - รองรับข้อความ Text, Audio (STT), Image (Vision), และ Postback
+  - แยกแยะคำถาม "งานค้าง" (แสดง Flex Message) และ "คำถามทั่วไป" (ใช้ AI + Tools)
+- **`getDailySummaryData`**: รวบรวมข้อมูลงานจากทุกแหล่งพร้อมรายละเอียด (Description) และข้อมูล Raw สำหรับ Flex
 
 ### 6. Configuration (`lib/config.js`)
 - **`getConfig`, `saveConfig`**: จัดการ API Keys และ Tokens โดยให้ความสำคัญกับ Environment Variables ก่อนไฟล์คอนฟิกเสมอ
