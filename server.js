@@ -111,6 +111,25 @@ const groqTools = [
   {
     type: "function",
     function: {
+      name: "update_notion_task",
+      description: "แก้ไขข้อมูลงานใน Notion (ชื่อ, รายละเอียด, สถานะ, หรือเวลาแจ้งเตือน)",
+      parameters: {
+        type: "object",
+        properties: {
+          pageId: { type: "string", description: "ID ของหน้าที่ต้องการอัปเดต" },
+          title: { type: "string", description: "ชื่อหัวข้องานใหม่" },
+          description: { type: "string", description: "รายละเอียดงานใหม่" },
+          status: { type: "string", enum: ["To Do", "In Progress", "Done"], description: "สถานะใหม่" },
+          priority: { type: "string", enum: ["Low", "Medium", "High"], description: "ระดับความสำคัญใหม่" },
+          startTime: { type: "string", description: "เวลาแจ้งเตือนใหม่ (ISO 8601)" },
+        },
+        required: ["pageId"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
       name: "delete_notion_task",
       description: "ลบงานออกจาก Notion",
       parameters: {
@@ -294,8 +313,15 @@ const tools = {
   },
   update_notion_task: async (args) => {
     try {
-      const { pageId, status } = args;
-      await updateNotionTask(pageId, status);
+      console.log('[TOOL]: update_notion_task', args);
+      const { pageId, title, description, status, priority, startTime } = args;
+      await updateNotionTask(pageId, { 
+        title, 
+        description, 
+        status, 
+        priority, 
+        date: startTime 
+      });
       return { success: true };
     } catch (error) {
       return { success: false, error: error.message };
