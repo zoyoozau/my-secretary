@@ -39,10 +39,11 @@
 - **CLI Commands**: `google-auth`, `google-token`, `google-list`, `google-calendars`, `google-set-calendar`
 
 ### 3. Notion Integration (`lib/notion.js`)
-- **`add_notion_task`**: เพิ่มงานใหม่ลง Notion Database
+- **`add_notion_task`**: เพิ่มงานใหม่ลง Notion Database (รองรับการระบุ `startTime` เพื่อตั้งแจ้งเตือน)
 - **`list_pending_notion_tasks`**: ดึงรายการงานที่สถานะไม่ใช่ "Done"
 - **`update_notion_task`**: อัปเดตสถานะงาน (To Do, In Progress, Done)
 - **`delete_notion_task`**: ลบงาน (Archive) ออกจาก Notion
+- **Reminders & Auto-Done**: ระบบจะแจ้งเตือนก่อนถึงเวลา 10 นาที และปรับสถานะเป็น "Done" อัตโนมัติเมื่อถึงเวลาที่กำหนด (ต้องมี Property ชื่อ **'Date'** ใน Notion)
 
 ### 4. MemPalace Integration (`lib/memory.js`)
 - **`searchMemory`**: ค้นหาข้อมูลจากความจำระยะยาว (Long-term Memory) โดยใช้ Semantic Search

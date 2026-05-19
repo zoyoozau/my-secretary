@@ -54,6 +54,7 @@ const groqTools = [
           title: { type: "string", description: "ชื่อหัวข้องาน" },
           description: { type: "string", description: "รายละเอียดงาน (เช่น เบอร์โทรศัพท์ หรือหมายเหตุเพิ่มเติม)" },
           priority: { type: "string", enum: ["Low", "Medium", "High"], description: "ระดับความสำคัญ" },
+          startTime: { type: "string", description: "เวลาที่ต้องการให้แจ้งเตือน (ISO 8601 with +07:00 เช่น 2024-05-04T13:30:00+07:00)" },
         },
         required: ["title"],
       },
@@ -117,8 +118,8 @@ const tools = {
   },
   add_notion_task: async (args) => {
     try {
-      const { title, description, priority } = args;
-      const result = await addNotionTask(title, description, priority);
+      const { title, description, priority, startTime } = args;
+      const result = await addNotionTask(title, description, priority, startTime);
       return { success: true, url: result.url };
     } catch (error) {
       return { success: false, error: "Notion error: " + error.message };
@@ -409,8 +410,10 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 
 เงื่อนไขและลำดับความสำคัญ:
 1. สำหรับการ "ลงงาน" หรือ "จดบันทึก":
-   - ให้พยายามใช้ add_notion_task เป็นหลัก
+   - ให้ใช้ add_notion_task เป็นหลัก
+   - หากเจ้านายระบุเวลาสำหรับงานนั้น (เช่น "บ่ายสามมีประชุม") ให้ใส่เวลานั้นลงใน startTime ของ add_notion_task เพื่อให้ระบบแจ้งเตือนและปิดงานอัตโนมัติ
 2. สำหรับการ "เพิ่มนัดหมาย" (Google Calendar):
+   - หากเป็นนัดหมายสำคัญที่ต้องการเห็นในปฏิทิน ให้ใช้ Google Calendar
    - หากเจ้านายไม่ได้ระบุปี ให้ใช้ "ปีปัจจุบัน" จากเวลาปัจจุบันที่กำหนดให้เสมอ ห้ามเดาเป็นปีในอดีต
 3. หากคำสั่งมีความซับซ้อน (เช่น มีหลายชื่อ หลายเบอร์โทร):
    - ให้สรุปข้อมูลให้ครบถ้วนในช่อง description (สำหรับ Notion)
@@ -450,11 +453,48 @@ app.get('/trigger-summary', async (req, res) => {
 });
 
 
+async function checkNotionReminders() {
+  try {
+    const config = getConfig();
+    if (!config.notionApiKey || !config.notionDatabaseId) return;
+    
+    const tasks = await listPendingNotionTasks();
+    const now = new Date();
+    
+    for (const task of tasks) {
+      if (!task.date) continue;
+      
+      const taskTime = parseISO(task.date);
+      const diffMinutes = differenceInMinutes(taskTime, now);
+      
+      // Remind 10 minutes before
+      if (diffMinutes > 0 && diffMinutes <= 10 && !notifiedEvents.has(`notion-${task.id}`)) {
+        const systemInstruction = "คุณคือเลขาส่วนตัว แจ้งเตือนสั้นๆ พร้อมเสนอไอเดียเตรียมตัว 1 ประโยค (ลงท้าย ค่ะ/คะ)";
+        const prompt = `แจ้งเตือนว่าอีก 10 นาทีจะถึงเวลาทำเรื่อง "${task.title}" ที่บันทึกไว้ใน Notion`;
+        let reminderText = await callGroq(prompt, systemInstruction);
+        if (!reminderText) reminderText = `🔔 [Notion] อีก 10 นาทีจะถึงเวลา: ${task.title} นะคะ`;
+        await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: reminderText }] });
+        notifiedEvents.add(`notion-${task.id}`);
+      }
+      
+      // If time has passed, mark as Done
+      if (diffMinutes <= 0 && task.status !== 'Done') {
+        await updateNotionTask(task.id, 'Done');
+        await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: `✅ [งานเสร็จสิ้น] ถึงเวลาแล้ว เลขาปรับสถานะงาน "${task.title}" เป็น Done ให้เรียบร้อยแล้วค่ะ` }] });
+        notifiedEvents.delete(`notion-${task.id}`); // Clean up
+      }
+    }
+  } catch (error) {
+    console.error('[Notion Reminder Error]:', error.message);
+  }
+}
+
 cron.schedule('0 8 * * *', async () => {
   await sendPushSummary();
 }, { timezone: "Asia/Bangkok" });
 
 cron.schedule('* * * * *', async () => {
+  await checkNotionReminders();
   try {
     const config = getConfig();
     if (!config || !config.googleTokens) return;
