@@ -558,10 +558,10 @@ async function handleEvent(event) {
       console.warn('[LINE ERROR]: Could not fetch user profile:', e.message);
     }
 
-    // Strictly for "Pending Tasks Summary"
-    const summaryKeywords = ['งานค้าง', 'มีงานอะไรค้าง', 'รายการงาน', 'งานที่ยังไม่เสร็จ'];
+    // Combined Summary Keywords (Today, Tomorrow, Tasks, Calendar)
+    const summaryKeywords = ['งานค้าง', 'มีงานอะไรค้าง', 'รายการงาน', 'งานที่ยังไม่เสร็จ', 'นัดหมาย', 'ตารางงาน', 'มีนัดอะไร', 'วันนี้มีอะไร', 'พรุ่งนี้มีอะไร'];
     if (summaryKeywords.some(k => userMessage.includes(k))) {
-      return replySummary(event.replyToken);
+      return replySummary(event.replyToken, userMessage);
     }
 
     // General questions including "What's on for tomorrow/today" goes through AI with tools
@@ -588,6 +588,12 @@ async function handleAudioEvent(event) {
       try {
         userProfile = await client.getProfile(event.source.userId);
       } catch (e) {}
+
+      // Check for summary keywords in transcription too
+      const summaryKeywords = ['งานค้าง', 'มีงานอะไรค้าง', 'รายการงาน', 'งานที่ยังไม่เสร็จ', 'นัดหมาย', 'ตารางงาน', 'มีนัดอะไร', 'วันนี้มีอะไร', 'พรุ่งนี้มีอะไร'];
+      if (summaryKeywords.some(k => transcription.includes(k))) {
+        return replySummary(event.replyToken, transcription);
+      }
 
       // Treat transcription as text message
       return replyWithAI(event.replyToken, transcription, userProfile);
@@ -656,7 +662,7 @@ async function handleImageEvent(event) {
   }
 }
 
-async function getDailySummaryData() {
+async function getDailySummaryData(targetDate = new Date()) {
   let notionTasks = [];
   let calendarEvents = [];
   
@@ -669,12 +675,12 @@ async function getDailySummaryData() {
   try {
     if (config.googleTokens) {
       const events = await listUpcomingEvents();
-      const todayStr = formatInTimeZone(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
+      const targetStr = formatInTimeZone(targetDate, 'Asia/Bangkok', 'yyyy-MM-dd');
       calendarEvents = events.filter(event => {
         if (!event.start.dateTime && !event.start.date) return false;
         const start = event.start.dateTime || event.start.date;
         const eventDayStr = formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'yyyy-MM-dd');
-        return eventDayStr === todayStr;
+        return eventDayStr === targetStr;
       });
     }
   } catch (e) {
@@ -691,16 +697,25 @@ async function getDailySummaryData() {
   return { notionTaskList, calendarData, rawNotionTasks: notionTasks, rawCalendarEvents: calendarEvents };
 }
 
-async function replySummary(replyToken) {
-  const data = await getDailySummaryData();
+async function replySummary(replyToken, userMessage) {
+  let targetDate = new Date();
+  let dateLabel = "วันนี้";
+  
+  if (userMessage.includes('พรุ่งนี้')) {
+    targetDate.setDate(targetDate.getDate() + 1);
+    dateLabel = "พรุ่งนี้";
+  }
+
+  const data = await getDailySummaryData(targetDate);
   const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
+  
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ";
-  const prompt = `ข้อมูลงานค้างและนัดหมายปัจจุบัน:
-งาน Notion: ${notionTaskList || 'ไม่มี'}
-นัดหมายวันนี้: ${calendarData || 'ไม่มี'}
+  const prompt = `ข้อมูลงานค้างและนัดหมาย ${dateLabel}:
+งาน Notion (ทั้งหมดที่ค้าง): ${notionTaskList || 'ไม่มี'}
+นัดหมาย ${dateLabel}: ${calendarData || 'ไม่มี'}
 
 ภารกิจ:
-1. สรุปเฉพาะ "งานค้าง" และ "นัดหมายวันนี้"
+1. สรุปรายการสำหรับ ${dateLabel}
 2. **ห้าม** แสดงข้อความว่า "ไม่มีงาน..." ถ้าส่วนนั้นไม่มีงานให้ข้ามไปเลย
 3. ทุกรายการต้องเสนอ "ไอเดียเตรียมตัวสั้นๆ" โดยวิเคราะห์จากรายละเอียด (บรรทัดเดียวจบ)
 4. ใช้ Emoji ให้สวยงาม`;
@@ -712,7 +727,7 @@ async function replySummary(replyToken) {
   if (responseText) {
     messages.push({ type: 'text', text: responseText });
   } else {
-    messages.push({ type: 'text', text: 'รายการสำหรับวันนี้ค่ะเจ้านาย' });
+    messages.push({ type: 'text', text: `รายการสำหรับ${dateLabel}ค่ะเจ้านาย` });
   }
   messages.push(flexMessage);
 
