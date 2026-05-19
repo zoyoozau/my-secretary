@@ -13,7 +13,7 @@ const FormData = require('form-data');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { createSummaryFlex, createReminderFlex, createConflictFlex, createSuccessFlex } = require('./lib/flex');
+const { createSummaryFlex, createReminderFlex, createConflictFlex, createSuccessFlex, createCalendarListFlex, createFreeSlotsFlex } = require('./lib/flex');
 
 const app = express();
 const config = getConfig();
@@ -233,7 +233,6 @@ const tools = {
       const { date, durationMinutes = 30 } = args;
       const events = await listUpcomingEvents();
       
-      // Filter events for the requested day (Bangkok Time)
       const targetDay = date; // YYYY-MM-DD
       const dayEvents = events.filter(e => {
         const start = e.start.dateTime || e.start.date;
@@ -244,7 +243,6 @@ const tools = {
         return startA - startB;
       });
 
-      // Business Hours: 08:00 - 18:00
       const workStart = parseISO(`${targetDay}T08:00:00+07:00`);
       const workEnd = parseISO(`${targetDay}T18:00:00+07:00`);
       
@@ -271,15 +269,16 @@ const tools = {
         });
       }
 
-      return { success: true, date: targetDay, freeSlots };
+      const flexMessage = createFreeSlotsFlex(targetDay, freeSlots);
+      return { success: true, useFlex: true, flex: flexMessage, date: targetDay, freeSlots };
     } catch (error) {
       console.error('[TOOL ERROR]: get_free_slots failed:', error.message);
       return { success: false, error: error.message };
     }
   },
-  list_calendar_events: async () => {
+  list_calendar_events: async (args) => {
     try {
-      console.log('[TOOL]: list_calendar_events');
+      console.log('[TOOL]: list_calendar_events', args);
       const events = await listUpcomingEvents();
       if (!events || !Array.isArray(events)) {
         return { success: true, events: [] };
@@ -287,16 +286,16 @@ const tools = {
       const simplified = events.map(e => {
         const start = e.start.dateTime || e.start.date;
         const end = e.end.dateTime || e.end.date;
-        const startThai = formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
-        const endThai = formatInTimeZone(parseISO(end), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
         return { 
-          id: e.id, // Important for updates/deletes
+          id: e.id,
           summary: e.summary, 
-          start: startThai, 
-          end: endThai 
+          start: start, 
+          end: end 
         };
       });
-      return { success: true, events: simplified };
+
+      const flexMessage = createCalendarListFlex(simplified, "รายการนัดหมายที่กำลังจะมาถึงค่ะ");
+      return { success: true, useFlex: true, flex: flexMessage, events: simplified };
     } catch (error) {
       console.error('[TOOL ERROR]: list_calendar_events failed:', error.message);
       return { success: false, error: `Calendar API Error: ${error.message}` };
