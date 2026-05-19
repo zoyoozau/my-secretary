@@ -13,7 +13,7 @@ const FormData = require('form-data');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { createSummaryFlex } = require('./lib/flex');
+const { createSummaryFlex, createReminderFlex, createConflictFlex, createSuccessFlex } = require('./lib/flex');
 
 const app = express();
 const config = getConfig();
@@ -182,17 +182,24 @@ const tools = {
       });
 
       if (conflicts.length > 0) {
-        const conflictNames = conflicts.map(c => c.summary).join(', ');
+        const flexMessage = createConflictFlex(summary, conflicts.map(c => ({ 
+          summary: c.summary, 
+          start: c.start.dateTime || c.start.date 
+        })));
         return { 
           success: false, 
-          error: `ตรวจพบการนัดซ้อนกับเรื่อง: ${conflictNames} ค่ะ`,
-          conflict: true,
-          conflicts: conflicts.map(c => ({ summary: c.summary, start: c.start.dateTime || c.start.date }))
+          useFlex: true,
+          flex: flexMessage,
+          error: `ตรวจพบการนัดซ้อนค่ะ`,
+          conflict: true
         };
       }
 
       const result = await createEvent(summary, startTime, endTime);
-      return { success: true, event: result };
+      const timeStr = formatInTimeZone(start, 'Asia/Bangkok', 'HH:mm');
+      const flexSuccess = createSuccessFlex(summary, 'calendar', { time: timeStr, url: result.htmlLink });
+
+      return { success: true, useFlex: true, flex: flexSuccess, event: result };
     } catch (error) {
       console.error('[TOOL ERROR]: create_calendar_event failed:', error.message);
       return { success: false, error: `Calendar API Error: ${error.message}` };
@@ -319,7 +326,10 @@ const tools = {
       }
 
       const result = await addNotionTask(title, description, priority, startTime, creator, remind);
-      return { success: true, url: result.url };
+      const timeStr = startTime ? formatInTimeZone(parseISO(startTime), 'Asia/Bangkok', 'HH:mm') : null;
+      const flexSuccess = createSuccessFlex(title, 'notion', { time: timeStr, url: result.url });
+
+      return { success: true, useFlex: true, flex: flexSuccess, url: result.url };
     } catch (error) {
       return { success: false, error: "Notion error: " + error.message };
     }
@@ -410,6 +420,8 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
   console.log(`[PROMPT]: ${prompt}`);
   if (systemInstruction) console.log(`[SYSTEM]: ${systemInstruction}`);
 
+  const collectedFlex = [];
+
   try {
     const messages = [
       { role: "system", content: systemInstruction },
@@ -446,6 +458,10 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
           const result = await tools[functionName](functionArgs);
           console.log(`[TOOL RESULT]:`, result);
 
+          if (result.useFlex && result.flex) {
+            collectedFlex.push(result.flex);
+          }
+
           messages.push({
             role: "tool",
             tool_call_id: toolCall.id,
@@ -458,12 +474,12 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
         // No more tool calls, return the content
         console.log(`[AI FINAL RESPONSE]: ${message.content}`);
         console.log('--- AI INTERACTION END ---');
-        return message.content;
+        return { content: message.content, flexMessages: collectedFlex };
       }
     }
     
     console.warn('[AI WARNING]: Max tool call rounds reached.');
-    return messages[messages.length - 1].content;
+    return { content: messages[messages.length - 1].content, flexMessages: collectedFlex };
   } catch (error) {
     const errorDetail = error.response ? JSON.stringify(error.response.data) : error.message;
     console.error('[AI ERROR]:', errorDetail);
@@ -709,7 +725,8 @@ async function replySummary(replyToken, userMessage) {
 - "วันอาทิตย์นี้" -> "2024-05-26" (ถ้าวันนี้ 21 และวันอาทิตย์หน้าคือ 26)
 - "วันจันทร์" -> ให้หาวันจันทร์ที่ใกล้ที่สุดนับจากวันนี้ไปในอนาคต`;
 
-  let parsedDateStr = await callGroq(userMessage, dateParserSystem);
+  let parsedResponse = await callGroq(userMessage, dateParserSystem);
+  let parsedDateStr = parsedResponse ? parsedResponse.content : null;
   let targetDate = new Date();
   let dateLabel = "วันนี้";
 
@@ -749,12 +766,12 @@ async function replySummary(replyToken, userMessage) {
 3. ทุกรายการต้องเสนอ "ไอเดียเตรียมตัวสั้นๆ" โดยวิเคราะห์จากรายละเอียด (บรรทัดเดียวจบ)
 4. ใช้ Emoji ให้สวยงาม`;
 
-  const responseText = await callGroq(prompt, systemInstruction);
+  const groqResult = await callGroq(prompt, systemInstruction);
   const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents, `รายการสำหรับ${dateLabel}ค่ะ`);
   
   const messages = [];
-  if (responseText) {
-    messages.push({ type: 'text', text: responseText });
+  if (groqResult && groqResult.content) {
+    messages.push({ type: 'text', text: groqResult.content });
   } else {
     messages.push({ type: 'text', text: `รายการสำหรับ${dateLabel}ค่ะเจ้านาย` });
   }
@@ -815,11 +832,17 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)
 ปีปัจจุบัน: ${new Date().getFullYear()} (พ.ศ. ${new Date().getFullYear() + 543})`;
 
-  const responseText = await callGroq(userMessage, systemInstruction, true);
-  if (responseText) {
+  const groqResult = await callGroq(userMessage, systemInstruction, true);
+  if (groqResult && groqResult.content) {
     // Store interaction in memory
-    storeInteraction(userMessage, responseText);
-    return client.replyMessage({ replyToken, messages: [{ type: 'text', text: responseText }] });
+    storeInteraction(userMessage, groqResult.content);
+    
+    const messages = [{ type: 'text', text: groqResult.content }];
+    if (groqResult.flexMessages && groqResult.flexMessages.length > 0) {
+      groqResult.flexMessages.forEach(fm => messages.push(fm));
+    }
+
+    return client.replyMessage({ replyToken, messages: messages.slice(0, 5) }); // LINE allows up to 5 messages
   }
   await client.replyMessage({ replyToken, messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }] });
 }
@@ -829,12 +852,12 @@ async function sendPushSummary() {
   const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงานวันนี้แบบสั้น กระชับ สวยงาม (ใช้ Emoji)\n- สรุปงานวันนี้ (Notion, Calendar)\n- ทุกรายการต้องมี 'ไอเดียเตรียมตัวสั้นๆ' (1 บรรทัด)\n- ลงท้าย ค่ะ/คะ";
   const prompt = `Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
-  let summaryText = await callGroq(prompt, systemInstruction);
+  let groqResult = await callGroq(prompt, systemInstruction);
   
   const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents);
   const messages = [];
-  if (summaryText) {
-    messages.push({ type: 'text', text: summaryText });
+  if (groqResult && groqResult.content) {
+    messages.push({ type: 'text', text: groqResult.content });
   } else {
     messages.push({ type: 'text', text: 'อรุณสวัสดิ์ค่ะเจ้านาย! รายการสำหรับวันนี้ค่ะ' });
   }
@@ -870,11 +893,13 @@ async function checkNotionReminders() {
       
       // 1. Remind 5 minutes before
       if (diffMinutes > 0 && diffMinutes <= 5 && !notifiedEvents.has(`notion-5min-${task.id}`)) {
-        const systemInstruction = "คุณคือเลขาส่วนตัว แจ้งเตือนสั้นๆ พร้อมเสนอไอเดียเตรียมตัว 1 ประโยค (ลงท้าย ค่ะ/คะ)";
-        const prompt = `แจ้งเตือนว่าอีก 5 นาทีจะถึงเวลาทำเรื่อง "${task.title}" ที่บันทึกไว้ใน Notion`;
-        let reminderText = await callGroq(prompt, systemInstruction);
-        if (!reminderText) reminderText = `🔔 [Notion] อีก 5 นาทีจะถึงเวลา: ${task.title} นะคะ`;
-        await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: reminderText }] });
+        const timeStr = formatInTimeZone(taskTime, 'Asia/Bangkok', 'HH:mm');
+        const flexReminder = createReminderFlex(task.title, timeStr, 'notion', { url: task.url });
+        
+        await client.pushMessage({ 
+          to: config.userId, 
+          messages: [flexReminder] 
+        });
         notifiedEvents.add(`notion-5min-${task.id}`);
       }
       
@@ -911,11 +936,16 @@ cron.schedule('* * * * *', async () => {
       const startTime = parseISO(event.start.dateTime);
       const diffMinutes = differenceInMinutes(startTime, now);
       if (diffMinutes > 0 && diffMinutes <= 15 && !notifiedEvents.has(event.id)) {
-        const systemInstruction = "คุณคือเลขาส่วนตัว แจ้งเตือนสั้นๆ พร้อมเสนอไอเดียเตรียมตัว 1 ประโยค (ลงท้าย ค่ะ/คะ)";
-        const prompt = `แจ้งเตือนว่าอีก 15 นาทีจะมีนัดเรื่อง "${event.summary}"`;
-        let reminderText = await callGroq(prompt, systemInstruction);
-        if (!reminderText) reminderText = `🔔 อีก 15 นาทีจะมีนัด: ${event.summary} นะคะ`;
-        await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: reminderText }] });
+        const timeStr = formatInTimeZone(startTime, 'Asia/Bangkok', 'HH:mm');
+        const flexReminder = createReminderFlex(event.summary, timeStr, 'calendar', { 
+          location: event.location, 
+          url: event.htmlLink 
+        });
+
+        await client.pushMessage({ 
+          to: config.userId, 
+          messages: [flexReminder] 
+        });
         notifiedEvents.add(event.id);
         setTimeout(() => notifiedEvents.delete(event.id), 60 * 60 * 1000);
       }
