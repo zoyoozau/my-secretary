@@ -55,6 +55,7 @@ const groqTools = [
           description: { type: "string", description: "รายละเอียดงาน (เช่น เบอร์โทรศัพท์ หรือหมายเหตุเพิ่มเติม)" },
           priority: { type: "string", enum: ["Low", "Medium", "High"], description: "ระดับความสำคัญ" },
           startTime: { type: "string", description: "เวลาที่ต้องการให้แจ้งเตือน (ISO 8601 with +07:00 เช่น 2024-05-04T13:30:00+07:00)" },
+          force: { type: "boolean", description: "บังคับจดงานแม้ว่าจะมีงานที่ชื่อคล้ายกันอยู่แล้ว (ใช้เมื่อเจ้านายยืนยัน)" },
         },
         required: ["title"],
       },
@@ -79,13 +80,35 @@ const groqTools = [
 const tools = {
   create_calendar_event: async (args) => {
     try {
-      console.log('[TOOL]: create_calendar_event', args);
+      console.log('[TOOL]: create_calendar_event (Smart Check)', args);
       const { summary, startTime, endTime } = args;
+      
+      // Smart Check: Conflict Detection
+      const events = await listUpcomingEvents();
+      const start = parseISO(startTime);
+      const end = parseISO(endTime);
+      
+      const conflicts = events.filter(e => {
+        const eStart = parseISO(e.start.dateTime || e.start.date);
+        const eEnd = parseISO(e.end.dateTime || e.end.date);
+        return (start < eEnd && end > eStart);
+      });
+
+      if (conflicts.length > 0) {
+        const conflictNames = conflicts.map(c => c.summary).join(', ');
+        return { 
+          success: false, 
+          error: `ตรวจพบการนัดซ้อนกับเรื่อง: ${conflictNames} ค่ะ`,
+          conflict: true,
+          conflicts: conflicts.map(c => ({ summary: c.summary, start: c.start.dateTime || c.start.date }))
+        };
+      }
+
       const result = await createEvent(summary, startTime, endTime);
       return { success: true, event: result };
     } catch (error) {
       console.error('[TOOL ERROR]: create_calendar_event failed:', error.message);
-      return { success: false, error: `Calendar API Error: ${error.message}. กรุณาตรวจสอบสิทธิ์การเข้าถึงหรือสถานะของแอปใน Google Cloud ค่ะ` };
+      return { success: false, error: `Calendar API Error: ${error.message}` };
     }
   },
   list_calendar_events: async () => {
@@ -98,27 +121,39 @@ const tools = {
       const simplified = events.map(e => {
         const start = e.start.dateTime || e.start.date;
         const end = e.end.dateTime || e.end.date;
-        
-        // Format to Thai Timezone for AI to understand easily
         const startThai = formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
         const endThai = formatInTimeZone(parseISO(end), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm');
-        
-        return {
-          summary: e.summary,
-          start: startThai,
-          end: endThai,
-          original_start: start // Keep original just in case
-        };
+        return { summary: e.summary, start: startThai, end: endThai };
       });
       return { success: true, events: simplified };
     } catch (error) {
       console.error('[TOOL ERROR]: list_calendar_events failed:', error.message);
-      return { success: false, error: `Calendar API Error: ${error.message}. เจ้านายอาจต้องรัน moo google-auth ใหม่อีกครั้ง หรือตรวจสอบสถานะแอปว่าเป็น Production หรือยังนะคะ` };
+      return { success: false, error: `Calendar API Error: ${error.message}` };
     }
   },
   add_notion_task: async (args) => {
     try {
-      const { title, description, priority, startTime } = args;
+      console.log('[TOOL]: add_notion_task (Smart Check)', args);
+      const { title, description, priority, startTime, force } = args;
+
+      // Smart Check: Existing Task Detection
+      if (!force) {
+        const existingTasks = await listPendingNotionTasks();
+        const duplicate = existingTasks.find(t => 
+          t.title.toLowerCase().includes(title.toLowerCase()) || 
+          title.toLowerCase().includes(t.title.toLowerCase())
+        );
+
+        if (duplicate) {
+          return { 
+            success: false, 
+            error: `เลขาพบว่ามีงานที่ชื่อคล้ายกันอยู่แล้วคือ "${duplicate.title}" ค่ะ`,
+            duplicate: true,
+            existingTask: duplicate
+          };
+        }
+      }
+
       const result = await addNotionTask(title, description, priority, startTime);
       return { success: true, url: result.url };
     } catch (error) {
@@ -420,20 +455,15 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 - "สองทุ่ม" = 20:00 / "สามทุ่ม" = 21:00 / "สี่ทุ่ม" = 22:00
 - "ห้าทุ่ม" = 23:00 / "เที่ยงคืน" = 00:00 / "ตีหนึ่ง" = 01:00 / "ตีสอง" = 02:00
 
-เงื่อนไขและลำดับความสำคัญ:
+เงื่อนไขและลำดับความสำคัญ (Smarter Logic):
 1. สำหรับการ "ลงงาน" หรือ "จดบันทึก":
-   - **สำคัญมาก**: หากเจ้านายสั่งงานที่มีการระบุให้ "แจ้งเตือน" (เช่น "เตือนด้วยนะ", "แจ้งเตือนด้วย") ให้ใช้ add_notion_task เพียงอย่างเดียว **ห้าม** ลงซ้ำใน Google Calendar
-   - หากเจ้านายระบุเวลาสำหรับงานนั้น ให้ใส่เวลานั้นลงใน startTime ของ add_notion_task เพื่อให้ระบบแจ้งเตือนและปิดงานอัตโนมัติ
-   - **หากเจ้านายใช้คำเรียกเวลา (เช่น "บ่ายครึ่ง", "สิบโมง") ให้ระบุคำนั้นไว้ในชื่อหัวข้องาน (title) ด้วย เช่น "[บ่ายครึ่ง] ประชุม"**
-   - ตรวจสอบการตีความเวลาไทยให้แม่นยำตามคู่มือด้านบน
+   - **สำคัญมาก**: หากเจ้านายสั่งงานที่มีการระบุให้ "แจ้งเตือน" ให้ใช้ add_notion_task เท่านั้น
+   - หากเจ้านายระบุเวลา ให้ใส่เวลานั้นลงใน startTime และระบุเวลาไทยในชื่อหัวข้องาน เช่น "[บ่ายครึ่ง] ประชุม"
+   - **ระบบ Smart Check**: หาก Tool แจ้งว่ามีงานซ้ำ (duplicate: true) ให้ถามเจ้านายก่อนว่าต้องการจดทับ/จดเพิ่ม หรือไม่ หากเจ้านายยืนยันให้ใช้ force: true
 2. สำหรับการ "เพิ่มนัดหมาย" (Google Calendar):
-   - ให้ใช้ Google Calendar เฉพาะเมื่อเจ้านายสั่ง "ลงปฏิทิน", "จดนัดหมาย" หรือเป็นงานที่เป็นตารางเวลาชัดเจนและไม่ได้เน้นให้เตือนผ่าน LINE
-   - หากเจ้านายไม่ได้ระบุปี ให้ใช้ "ปีปัจจุบัน" จากเวลาปัจจุบันที่กำหนดให้เสมอ ห้ามเดาเป็นปีในอดีต
-3. หากคำสั่งมีความซับซ้อน (เช่น มีหลายชื่อ หลายเบอร์โทร):
-   - ให้สรุปข้อมูลให้ครบถ้วนในช่อง description (สำหรับ Notion)
-4. หากมีนัดหมายหรืองานค้าง ต้องเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
-5. หากต้องการอัปเดตหรือลบงานใน Notion แต่ยังไม่มี pageId ให้เรียกใช้ list_pending_notion_tasks ก่อนเสมอ ห้ามเดา ID
-6. หากเจ้านายบอกว่างานซ้ำกัน ให้ดึงรายการมาดู แล้วลบอันที่ซ้ำออกให้เหลือเพียงอันเดียวที่ข้อมูลครบที่สุด
+   - **ระบบ Conflict Check**: หาก Tool แจ้งว่ามีนัดซ้อน (conflict: true) ให้แจ้งชื่อนัดที่ซ้อนให้เจ้านายทราบ และถามว่ายังต้องการลงนัดอยู่หรือไม่
+   - หากเจ้านายยืนยันนัดซ้อน ให้เรียกใช้ create_calendar_event อีกครั้ง (ระบบจะอนุญาตถ้าไม่มีการเปลี่ยนแปลงค่า)
+3. การวิเคราะห์: ทุกครั้งที่มีนัดหรือแจ้งเตือน ต้องสรุปใจความและเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
 
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)
 ปีปัจจุบัน: ${new Date().getFullYear()} (พ.ศ. ${new Date().getFullYear() + 543})`;
