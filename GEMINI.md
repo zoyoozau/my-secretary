@@ -39,11 +39,12 @@
 - **CLI Commands**: `google-auth`, `google-token`, `google-list`, `google-calendars`, `google-set-calendar`
 
 ### 3. Notion Integration (`lib/notion.js`)
-- **`add_notion_task`**: เพิ่มงานใหม่ลง Notion Database (รองรับการระบุ `startTime` เพื่อตั้งแจ้งเตือน)
+- **`add_notion_task`**: เพิ่มงานใหม่ลง Notion Database (รองรับการระบุ `startTime`, `creator`, และบันทึกเวลาที่สร้างอัตโนมัติ)
 - **`list_pending_notion_tasks`**: ดึงรายการงานที่สถานะไม่ใช่ "Done"
 - **`update_notion_task`**: อัปเดตสถานะงาน (To Do, In Progress, Done)
 - **`delete_notion_task`**: ลบงาน (Archive) ออกจาก Notion
-- **Reminders & Auto-Done**: ระบบจะแจ้งเตือนก่อนถึงเวลา 10 นาที และปรับสถานะเป็น "Done" อัตโนมัติเมื่อถึงเวลาที่กำหนด (ต้องมี Property ชื่อ **'Date'** ใน Notion)
+- **Reminders & Auto-Done**: ระบบจะแจ้งเตือนก่อนถึงเวลา 5 นาที, เตือนอีกครั้งเมื่อถึงเวลา และปรับสถานะเป็น "Done" อัตโนมัติ (ต้องมี Property ชื่อ **'Date'** ใน Notion)
+- **Metadata**: บันทึกชื่อผู้สั่งงานใน Property **'Author'** และเวลาที่บันทึกใน **'Created At'** อัตโนมัติ (ต้องสร้าง Property เหล่านี้ใน Notion)
 
 ### 4. MemPalace Integration (`lib/memory.js`)
 - **`searchMemory`**: ค้นหาข้อมูลจากความจำระยะยาว (Long-term Memory) โดยใช้ Semantic Search

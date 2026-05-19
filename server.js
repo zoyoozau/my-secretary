@@ -87,6 +87,7 @@ const groqTools = [
           priority: { type: "string", enum: ["Low", "Medium", "High"], description: "ระดับความสำคัญ" },
           startTime: { type: "string", description: "เวลาที่ต้องการให้แจ้งเตือน (ISO 8601 with +07:00 เช่น 2024-05-04T13:30:00+07:00)" },
           force: { type: "boolean", description: "บังคับจดงานแม้ว่าจะมีงานที่ชื่อคล้ายกันอยู่แล้ว (ใช้เมื่อเจ้านายยืนยัน)" },
+          creator: { type: "string", description: "ชื่อผู้สั่งงาน (ระบบจะใส่ให้โดยอัตโนมัติ)" },
         },
         required: ["title"],
       },
@@ -257,7 +258,7 @@ const tools = {
   add_notion_task: async (args) => {
     try {
       console.log('[TOOL]: add_notion_task (Smart Check)', args);
-      const { title, description, priority, startTime, force } = args;
+      const { title, description, priority, startTime, force, creator } = args;
 
       // Smart Check: Existing Task Detection
       if (!force) {
@@ -277,7 +278,7 @@ const tools = {
         }
       }
 
-      const result = await addNotionTask(title, description, priority, startTime);
+      const result = await addNotionTask(title, description, priority, startTime, creator);
       return { success: true, url: result.url };
     } catch (error) {
       return { success: false, error: "Notion error: " + error.message };
@@ -453,6 +454,14 @@ async function handleEvent(event) {
     const userMessage = event.message.text.trim();
     console.log(`[USER]: ${userMessage}`);
 
+    // Fetch user profile name from LINE
+    let userProfile = { displayName: 'เจ้านาย (ไม่ระบุชื่อ)' };
+    try {
+      userProfile = await client.getProfile(event.source.userId);
+    } catch (e) {
+      console.warn('[LINE ERROR]: Could not fetch user profile:', e.message);
+    }
+
     // Strictly for "Pending Tasks Summary"
     const summaryKeywords = ['งานค้าง', 'มีงานอะไรค้าง', 'รายการงาน', 'งานที่ยังไม่เสร็จ'];
     if (summaryKeywords.some(k => userMessage.includes(k))) {
@@ -460,7 +469,7 @@ async function handleEvent(event) {
     }
 
     // General questions including "What's on for tomorrow/today" goes through AI with tools
-    return replyWithAI(event.replyToken, userMessage);
+    return replyWithAI(event.replyToken, userMessage, userProfile);
   }
 }
 
@@ -549,7 +558,7 @@ async function replySummary(replyToken) {
   return client.replyMessage({ replyToken, messages: [{ type: 'text', text: msg }] });
 }
 
-async function replyWithAI(replyToken, userMessage) {
+async function replyWithAI(replyToken, userMessage, userProfile) {
   const now = new Date();
   const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
   
@@ -559,6 +568,8 @@ async function replyWithAI(replyToken, userMessage) {
 
   const systemInstruction = `คุณคือเลขาส่วนตัวผู้หญิงชื่อ 'เลขาหมู' สุภาพ เป็นกันเอง ตอบสั้น กระชับ ลงท้าย ค่ะ/คะ เสมอ ห้ามใช้ 'ครับ' 
 ความสามารถ: จัดการ Google Calendar และ Notion ได้ผ่านเครื่องมือที่กำหนดให้
+
+ชื่อผู้สั่งงานปัจจุบัน: ${userProfile.displayName}
 
 บริบทจากความจำ (MemPalace):
 ${memoryContext || '(ไม่มีข้อมูลในความจำที่เกี่ยวข้อง)'}
@@ -582,6 +593,7 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 1. สำหรับการ "ลงงาน" หรือ "จดบันทึก":
    - **สำคัญมาก**: หากเจ้านายสั่งงานที่มีการระบุให้ "แจ้งเตือน" ให้ใช้ add_notion_task เท่านั้น
    - หากเจ้านายระบุเวลา ให้ใส่เวลานั้นลงใน startTime และระบุเวลาไทยในชื่อหัวข้องาน เช่น "[บ่ายครึ่ง] ประชุม"
+   - **บันทึกผู้สั่งงาน**: ทุกครั้งที่ใช้ add_notion_task ให้ใส่ชื่อผู้สั่งงาน (${userProfile.displayName}) ลงในช่อง creator ด้วยเสมอ
    - **ระบบ Smart Check**: หาก Tool แจ้งว่ามีงานซ้ำ (duplicate: true) ให้ถามเจ้านายก่อนว่าต้องการจดทับ/จดเพิ่ม หรือไม่ หากเจ้านายยืนยันให้ใช้ force: true
 2. สำหรับการจัดการปฏิทิน (Google Calendar):
    - **ระบบ Conflict Check**: หากจะเพิ่มนัดใหม่แล้ว Tool แจ้งว่ามีนัดซ้อน (conflict: true) ให้แจ้งชื่อนัดที่ซ้อนให้เจ้านายทราบ และถามความสมัครใจก่อน
