@@ -477,21 +477,24 @@ async function checkNotionReminders() {
       const taskTime = parseISO(task.date);
       const diffMinutes = differenceInMinutes(taskTime, now);
       
-      // Remind 10 minutes before
-      if (diffMinutes > 0 && diffMinutes <= 10 && !notifiedEvents.has(`notion-${task.id}`)) {
+      // 1. Remind 5 minutes before
+      if (diffMinutes > 0 && diffMinutes <= 5 && !notifiedEvents.has(`notion-5min-${task.id}`)) {
         const systemInstruction = "คุณคือเลขาส่วนตัว แจ้งเตือนสั้นๆ พร้อมเสนอไอเดียเตรียมตัว 1 ประโยค (ลงท้าย ค่ะ/คะ)";
-        const prompt = `แจ้งเตือนว่าอีก 10 นาทีจะถึงเวลาทำเรื่อง "${task.title}" ที่บันทึกไว้ใน Notion`;
+        const prompt = `แจ้งเตือนว่าอีก 5 นาทีจะถึงเวลาทำเรื่อง "${task.title}" ที่บันทึกไว้ใน Notion`;
         let reminderText = await callGroq(prompt, systemInstruction);
-        if (!reminderText) reminderText = `🔔 [Notion] อีก 10 นาทีจะถึงเวลา: ${task.title} นะคะ`;
+        if (!reminderText) reminderText = `🔔 [Notion] อีก 5 นาทีจะถึงเวลา: ${task.title} นะคะ`;
         await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: reminderText }] });
-        notifiedEvents.add(`notion-${task.id}`);
+        notifiedEvents.add(`notion-5min-${task.id}`);
       }
       
-      // If time has passed, mark as Done
+      // 2. Remind at exact time and mark as Done
       if (diffMinutes <= 0 && task.status !== 'Done') {
+        const msg = `🔔 [ถึงเวลาแล้ว] ได้เวลาทำเรื่อง "${task.title}" แล้วค่ะเจ้านาย! (เลขาปรับสถานะเป็น Done ให้เรียบร้อยค่ะ)`;
+        await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: msg }] });
         await updateNotionTask(task.id, 'Done');
-        await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: `✅ [งานเสร็จสิ้น] ถึงเวลาแล้ว เลขาปรับสถานะงาน "${task.title}" เป็น Done ให้เรียบร้อยแล้วค่ะ` }] });
-        notifiedEvents.delete(`notion-${task.id}`); // Clean up
+        
+        // Clean up tracking
+        notifiedEvents.delete(`notion-5min-${task.id}`);
       }
     }
   } catch (error) {
