@@ -130,6 +130,20 @@ const groqTools = [
   {
     type: "function",
     function: {
+      name: "search_notion_task",
+      description: "ค้นหางานใน Notion ด้วยคีย์เวิร์ด เพื่อเอา ID มาใช้แก้ไขหรือลบงาน",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "คำที่ต้องการค้นหา (เช่น ชื่อพนักงาน หรือชื่อโปรเจกต์)" },
+        },
+        required: ["query"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
       name: "delete_notion_task",
       description: "ลบงานออกจาก Notion",
       parameters: {
@@ -332,6 +346,16 @@ const tools = {
       const { pageId } = args;
       await deleteNotionTask(pageId);
       return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  search_notion_task: async (args) => {
+    try {
+      console.log('[TOOL]: search_notion_task', args);
+      const { query } = args;
+      const tasks = await require('./lib/notion').searchNotionTask(query);
+      return { success: true, tasks };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -625,7 +649,12 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
    - **ระบบ Conflict Check**: หากจะเพิ่มนัดใหม่แล้ว Tool แจ้งว่ามีนัดซ้อน (conflict: true) ให้แจ้งชื่อนัดที่ซ้อนให้เจ้านายทราบ และถามความสมัครใจก่อน
    - **ระบบ Free-Time Finder**: หากเจ้านายถามหาเวลาว่าง หรือให้แนะนำเวลา ให้ใช้ get_free_slots เพื่อค้นหาช่วงที่ว่างในช่วงเวลาทำงาน (08:00 - 18:00) แล้วนำเสนอให้เจ้านายเลือก
    - **ระบบ Reschedule/Cancel**: หากเจ้านายสั่ง "เลื่อนนัด" หรือ "ยกเลิกนัด" ให้ใช้ list_calendar_events เพื่อหา ID ของนัดนั้นก่อน แล้วจึงเรียกใช้ update_calendar_event หรือ delete_calendar_event ตามลำดับ
-3. การวิเคราะห์: ทุกครั้งที่มีนัดหรือแจ้งเตือน ต้องสรุปใจความและเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
+3. สำหรับการ "แก้ไขหรือลบงาน" ใน Notion:
+   - **ขั้นตอนที่ต้องทำ (บังคับ)**: 
+     1. เรียกใช้ search_notion_task โดยระบุชื่อหัวข้องานหรือคีย์เวิร์ดที่เจ้านายสั่ง เพื่อหา ID (pageId) ที่ถูกต้อง
+     2. เมื่อได้ ID มาแล้ว จึงเรียกใช้ update_notion_task หรือ delete_notion_task
+     * ห้ามใช้ชื่อหัวข้องานเป็น pageId โดยตรงเด็ดขาด เพราะ Notion ต้องการ UUID เท่านั้น
+4. การวิเคราะห์: ทุกครั้งที่มีนัดหรือแจ้งเตือน ต้องสรุปใจความและเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
 
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)
 ปีปัจจุบัน: ${new Date().getFullYear()} (พ.ศ. ${new Date().getFullYear() + 543})`;
