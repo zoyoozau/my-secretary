@@ -698,10 +698,32 @@ async function getDailySummaryData(targetDate = new Date()) {
 }
 
 async function replySummary(replyToken, userMessage) {
+  const now = new Date();
+  const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
+  
+  // Use AI to parse the date from user message
+  const dateParserSystem = `คุณคือผู้ช่วยจัดการวันที่ หน้าที่ของคุณคือสกัดเอาวันที่จากข้อความของผู้ใช้ให้อยู่ในรูปแบบ YYYY-MM-DD เท่านั้น ห้ามตอบอย่างอื่น
+เวลาปัจจุบัน: ${bangkokTime}
+ตัวอย่าง:
+- "พรุ่งนี้" -> "2024-05-20" (ถ้าวันนี้ 19)
+- "วันอาทิตย์นี้" -> "2024-05-26" (ถ้าวันนี้ 21 และวันอาทิตย์หน้าคือ 26)
+- "วันจันทร์" -> ให้หาวันจันทร์ที่ใกล้ที่สุดนับจากวันนี้ไปในอนาคต`;
+
+  let parsedDateStr = await callGroq(userMessage, dateParserSystem);
   let targetDate = new Date();
   let dateLabel = "วันนี้";
-  
-  if (userMessage.includes('พรุ่งนี้')) {
+
+  if (parsedDateStr && /^\d{4}-\d{2}-\d{2}$/.test(parsedDateStr.trim())) {
+    targetDate = parseISO(parsedDateStr.trim());
+    const isTodayDate = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd') === parsedDateStr.trim();
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const isTomorrowDate = formatInTimeZone(tomorrow, 'Asia/Bangkok', 'yyyy-MM-dd') === parsedDateStr.trim();
+    
+    if (isTodayDate) dateLabel = "วันนี้";
+    else if (isTomorrowDate) dateLabel = "พรุ่งนี้";
+    else dateLabel = formatInTimeZone(targetDate, 'Asia/Bangkok', 'do MMMM');
+  } else if (userMessage.includes('พรุ่งนี้')) {
     targetDate.setDate(targetDate.getDate() + 1);
     dateLabel = "พรุ่งนี้";
   }
@@ -721,7 +743,7 @@ async function replySummary(replyToken, userMessage) {
 4. ใช้ Emoji ให้สวยงาม`;
 
   const responseText = await callGroq(prompt, systemInstruction);
-  const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents);
+  const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents, `รายการสำหรับ${dateLabel}ค่ะ`);
   
   const messages = [];
   if (responseText) {
