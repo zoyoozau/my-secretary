@@ -760,23 +760,14 @@ async function replySummary(replyToken, userMessage) {
 นัดหมาย ${dateLabel}: ${calendarData || 'ไม่มี'}
 
 ภารกิจ:
-1. สรุปรายการสำหรับ ${dateLabel}
-2. **ห้าม** แสดงข้อความว่า "ไม่มีงาน..." ถ้าส่วนนั้นไม่มีงานให้ข้ามไปเลย
-3. ทุกรายการต้องเสนอ "ไอเดียเตรียมตัวสั้นๆ" โดยวิเคราะห์จากรายละเอียด (บรรทัดเดียวจบ)
-4. ใช้ Emoji ให้สวยงาม`;
+1. วิเคราะห์รายการสำหรับ ${dateLabel} และเสนอ "ไอเดียเตรียมตัวสั้นๆ" (บรรทัดเดียวรวมกัน)
+2. ห้ามใช้คำขึ้นต้นว่า "วันนี้มีนัด..." ให้เข้าเรื่องไอเดียเตรียมตัวเลย`;
 
   const groqResult = await callGroq(prompt, systemInstruction);
-  const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents, `รายการสำหรับ${dateLabel}ค่ะ`);
+  const noteText = groqResult ? groqResult.content : null;
+  const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents, `รายการสำหรับ${dateLabel}ค่ะ`, noteText);
   
-  const messages = [];
-  if (groqResult && groqResult.content) {
-    messages.push({ type: 'text', text: groqResult.content });
-  } else {
-    messages.push({ type: 'text', text: `รายการสำหรับ${dateLabel}ค่ะเจ้านาย` });
-  }
-  messages.push(flexMessage);
-
-  return client.replyMessage({ replyToken, messages });
+  return client.replyMessage({ replyToken, messages: [flexMessage] });
 }
 
 async function replyWithAI(replyToken, userMessage, userProfile) {
@@ -832,16 +823,22 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 ปีปัจจุบัน: ${new Date().getFullYear()} (พ.ศ. ${new Date().getFullYear() + 543})`;
 
   const groqResult = await callGroq(userMessage, systemInstruction, true);
-  if (groqResult && groqResult.content) {
+  if (groqResult) {
     // Store interaction in memory
-    storeInteraction(userMessage, groqResult.content);
+    if (groqResult.content) storeInteraction(userMessage, groqResult.content);
     
-    const messages = [{ type: 'text', text: groqResult.content }];
+    const messages = [];
     if (groqResult.flexMessages && groqResult.flexMessages.length > 0) {
+      // If there are flex messages, show ONLY them (to keep it clean as requested)
       groqResult.flexMessages.forEach(fm => messages.push(fm));
+    } else if (groqResult.content) {
+      // Show text only if no flex messages
+      messages.push({ type: 'text', text: groqResult.content });
     }
 
-    return client.replyMessage({ replyToken, messages: messages.slice(0, 5) }); // LINE allows up to 5 messages
+    if (messages.length > 0) {
+      return client.replyMessage({ replyToken, messages: messages.slice(0, 5) });
+    }
   }
   await client.replyMessage({ replyToken, messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }] });
 }
@@ -849,20 +846,14 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
 async function sendPushSummary() {
   const data = await getDailySummaryData();
   const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
-  const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สรุปงานวันนี้แบบสั้น กระชับ สวยงาม (ใช้ Emoji)\n- สรุปงานวันนี้ (Notion, Calendar)\n- ทุกรายการต้องมี 'ไอเดียเตรียมตัวสั้นๆ' (1 บรรทัด)\n- ลงท้าย ค่ะ/คะ";
+  const systemInstruction = "คุณคือเลขาส่วนตัว วิเคราะห์รายการวันนี้และเสนอไอเดียเตรียมตัวสั้นๆ (บรรทัดเดียวจบ) ห้ามทักทาย";
   const prompt = `Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
   let groqResult = await callGroq(prompt, systemInstruction);
   
-  const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents);
-  const messages = [];
-  if (groqResult && groqResult.content) {
-    messages.push({ type: 'text', text: groqResult.content });
-  } else {
-    messages.push({ type: 'text', text: 'อรุณสวัสดิ์ค่ะเจ้านาย! รายการสำหรับวันนี้ค่ะ' });
-  }
-  messages.push(flexMessage);
+  const noteText = groqResult ? groqResult.content : null;
+  const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents, "รายการสำหรับวันนี้ค่ะ", noteText);
 
-  await client.pushMessage({ to: config.userId, messages });
+  await client.pushMessage({ to: config.userId, messages: [flexMessage] });
 }
 
 app.get('/ping', (req, res) => res.send('pong'));
