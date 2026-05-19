@@ -722,7 +722,14 @@ async function replySummary(replyToken, userMessage) {
     
     if (isTodayDate) dateLabel = "วันนี้";
     else if (isTomorrowDate) dateLabel = "พรุ่งนี้";
-    else dateLabel = formatInTimeZone(targetDate, 'Asia/Bangkok', 'do MMMM');
+    else {
+      const dayNames = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."];
+      const monthNames = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+      const day = targetDate.getDay();
+      const dateNum = targetDate.getDate();
+      const month = targetDate.getMonth();
+      dateLabel = `วัน${dayNames[day]}${dateNum} ${monthNames[month]}`;
+    }
   } else if (userMessage.includes('พรุ่งนี้')) {
     targetDate.setDate(targetDate.getDate() + 1);
     dateLabel = "พรุ่งนี้";
