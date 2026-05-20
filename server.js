@@ -469,6 +469,11 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
         payload.tool_choice = "auto";
       }
 
+      // Add a small nudge to system instruction if tool use fails
+      if (i > 0) {
+        messages[0].content += "\n(โปรดใช้รูปแบบ Tool Calling ที่ถูกต้องด้วยการใส่ช่องว่างให้ครบถ้วน)";
+      }
+
       const response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
         headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
       });
