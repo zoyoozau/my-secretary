@@ -4,7 +4,7 @@ const { program } = require('commander');
 const { sendLineMessage } = require('./lib/line');
 const { getConfig, saveConfig } = require('./lib/config');
 const { getAuthUrl, setToken, listCalendars, listUpcomingEvents } = require('./lib/calendar');
-const { setupRichMenu } = require('./lib/line');
+const { setupRichMenu, deleteRichMenu } = require('./lib/line');
 const { format, isToday, parseISO } = require('date-fns');
 
 program
@@ -130,6 +130,19 @@ program
       console.log('Setting up Rich Menu...');
       const richMenuId = await setupRichMenu();
       console.log(`Rich Menu setup complete! ID: ${richMenuId}`);
+    } catch (error) {
+      console.error('Failed:', error.message);
+    }
+  });
+
+program
+  .command('delete-menu')
+  .description('Remove the LINE Rich Menu')
+  .action(async () => {
+    try {
+      console.log('Removing Rich Menu...');
+      await deleteRichMenu();
+      console.log('Rich Menu removed successfully!');
     } catch (error) {
       console.error('Failed:', error.message);
     }
