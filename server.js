@@ -608,10 +608,14 @@ async function handleEvent(event) {
                              ((/นัด|ตาราง|งาน|รายการ|มีอะไร|ทำอะไร/.test(userMessage)) && (/วันนี้|พรุ่งนี้|วัน/.test(userMessage)));
     
     if (isSummaryRequest) {
-      return replySummary(event.replyToken, userMessage).catch(err => {
-        console.error('replySummary error:', err);
-        return replyWithAI(event.replyToken, userMessage, userProfile); // Fallback to AI
-      });
+      try {
+        await replySummary(event.replyToken, userMessage);
+        return;
+      } catch (err) {
+        console.error('replySummary critical error:', err);
+        // Do NOT call replyWithAI here with the same token, it will fail with 400 Invalid Token
+        // Instead, try to push a simple message if possible, or just log it
+      }
     }
 
     // General questions including "What's on for tomorrow/today" goes through AI with tools
