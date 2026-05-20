@@ -710,7 +710,7 @@ async function handlePostbackEvent(event) {
   if (action === 'select_reschedule_date') {
     const eventId = data.get('id');
     const summary = data.get('summary');
-    let selectedDate = data.get('date'); // 'today', 'tomorrow', or undefined (from picker)
+    let selectedDate = data.get('date');
 
     if (!selectedDate && event.postback.params && event.postback.params.date) {
       selectedDate = event.postback.params.date;
@@ -726,17 +726,41 @@ async function handlePostbackEvent(event) {
 
     if (selectedDate) {
       const freeResult = await tools.get_free_slots({ date: selectedDate });
-      if (freeResult.success && freeResult.useFlex) {
-        const flexMsg = freeResult.flex;
-        flexMsg.altText = `ช่วงเวลาว่างสำหรับเลื่อนนัดเรื่อง ${summary}`;
-        flexMsg.contents.body.contents[0].text = `เลื่อนนัด: ${summary}`;
-        flexMsg.contents.body.contents[1].text = `เลือกเวลาในวันที่ ${selectedDate} ค่ะ`;
-
+      if (freeResult.success) {
+        // Pass eventId and summary to make the slots card interactive for rescheduling
+        const flexMsg = createFreeSlotsFlex(selectedDate, freeResult.freeSlots, eventId, summary);
         return client.replyMessage({
           replyToken: event.replyToken,
           messages: [flexMsg]
         });
       }
+    }
+  }
+
+  if (action === 'execute_reschedule') {
+    const eventId = data.get('id');
+    const summary = data.get('summary');
+    const date = data.get('date');
+    const start = data.get('start');
+    const end = data.get('end');
+
+    try {
+      const startTime = `${date}T${start}:00+07:00`;
+      const endTime = `${date}T${end}:00+07:00`;
+      
+      const result = await require('./lib/calendar').updateEvent(eventId, summary, startTime, endTime);
+      const flexSuccess = createSuccessFlex(summary, 'calendar', { time: `${start} - ${end}`, url: result.htmlLink });
+      
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [flexSuccess]
+      });
+    } catch (error) {
+      console.error('[Reschedule Execution Error]:', error.message);
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: `ขออภัยค่ะ เลื่อนนัดไม่สำเร็จ: ${error.message}` }]
+      });
     }
   }
 
