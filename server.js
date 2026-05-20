@@ -573,9 +573,11 @@ async function handleEvent(event) {
       console.warn('[LINE ERROR]: Could not fetch user profile:', e.message);
     }
 
-    // Combined Summary Keywords (Today, Tomorrow, Tasks, Calendar)
-    const summaryKeywords = ['งานค้าง', 'มีงานอะไรค้าง', 'รายการงาน', 'งานที่ยังไม่เสร็จ', 'นัดหมาย', 'ตารางงาน', 'มีนัดอะไร', 'วันนี้มีอะไร', 'พรุ่งนี้มีอะไร'];
-    if (summaryKeywords.some(k => userMessage.includes(k))) {
+    // Improved Summary/Schedule Intent Detection
+    const isSummaryRequest = /งานค้าง|รายการงาน|งานที่ยังไม่เสร็จ/.test(userMessage) || 
+                             ((/นัด|ตาราง|งาน|รายการ/.test(userMessage)) && (/วันนี้|พรุ่งนี้|วัน/.test(userMessage)));
+    
+    if (isSummaryRequest) {
       return replySummary(event.replyToken, userMessage);
     }
 
@@ -604,9 +606,11 @@ async function handleAudioEvent(event) {
         userProfile = await client.getProfile(event.source.userId);
       } catch (e) {}
 
-      // Check for summary keywords in transcription too
-      const summaryKeywords = ['งานค้าง', 'มีงานอะไรค้าง', 'รายการงาน', 'งานที่ยังไม่เสร็จ', 'นัดหมาย', 'ตารางงาน', 'มีนัดอะไร', 'วันนี้มีอะไร', 'พรุ่งนี้มีอะไร'];
-      if (summaryKeywords.some(k => transcription.includes(k))) {
+      // Check for summary/schedule intent in transcription
+      const isSummaryRequest = /งานค้าง|รายการงาน|งานที่ยังไม่เสร็จ/.test(transcription) || 
+                               ((/นัด|ตาราง|งาน|รายการ/.test(transcription)) && (/วันนี้|พรุ่งนี้|วัน/.test(transcription)));
+      
+      if (isSummaryRequest) {
         return replySummary(event.replyToken, transcription);
       }
 
