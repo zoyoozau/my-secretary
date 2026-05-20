@@ -651,6 +651,89 @@ async function handlePostbackEvent(event) {
       });
     }
   }
+
+  if (action === 'reschedule_event') {
+    const eventId = data.get('id');
+    const summary = data.get('summary');
+    const today = formatInTimeZone(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
+    
+    // Find free slots for today to suggest
+    const freeResult = await tools.get_free_slots({ date: today });
+    if (freeResult.success && freeResult.useFlex) {
+      const flexMsg = freeResult.flex;
+      // Update altText to be specific
+      flexMsg.altText = `ช่วงเวลาว่างสำหรับเลื่อนนัดเรื่อง ${summary}`;
+      flexMsg.contents.body.contents[0].text = `เลื่อนนัด: ${summary}`;
+      flexMsg.contents.body.contents[1].text = `เลือกเวลาใหม่ที่ต้องการได้เลยค่ะ`;
+
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [flexMsg]
+      });
+    }
+  }
+
+  if (action === 'confirm_delete_event') {
+    const eventId = data.get('id');
+    const summary = data.get('summary');
+    
+    const confirmFlex = {
+      "type": "flex",
+      "altText": `ยืนยันการยกเลิกนัด: ${summary}`,
+      "contents": {
+        "type": "bubble",
+        "body": {
+          "type": "box",
+          "layout": "vertical",
+          "contents": [
+            { "type": "text", "text": "🗑️ ยืนยันการยกเลิก", "weight": "bold", "size": "md", "color": "#FF4B4B" },
+            { "type": "text", "text": `เจ้านายแน่ใจนะคะว่าต้องการยกเลิกนัดเรื่อง "${summary}"?`, "margin": "md", "wrap": true, "size": "sm" }
+          ]
+        },
+        "footer": {
+          "type": "box",
+          "layout": "horizontal",
+          "spacing": "sm",
+          "contents": [
+            {
+              "type": "button",
+              "action": {
+                "type": "postback",
+                "label": "ใช่, ยกเลิกเลย",
+                "data": `action=delete_event&id=${eventId}&summary=${encodeURIComponent(summary)}`
+              },
+              "style": "primary",
+              "color": "#FF4B4B"
+            },
+            {
+              "type": "button",
+              "action": { "type": "message", "label": "ไม่เอาแล้ว", "text": "ไม่ต้องยกเลิกนัดแล้วค่ะ" },
+              "style": "secondary"
+            }
+          ]
+        }
+      }
+    };
+
+    return client.replyMessage({ replyToken: event.replyToken, messages: [confirmFlex] });
+  }
+
+  if (action === 'delete_event') {
+    const eventId = data.get('id');
+    const summary = data.get('summary');
+    try {
+      await require('./lib/calendar').deleteEvent(eventId);
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: `ยกเลิกนัดหมายเรื่อง "${summary}" ให้เรียบร้อยแล้วค่ะ 🗑️` }]
+      });
+    } catch (error) {
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: `ขออภัยค่ะ ยกเลิกนัดไม่สำเร็จ: ${error.message}` }]
+      });
+    }
+  }
 }
 
 async function handleImageEvent(event) {
