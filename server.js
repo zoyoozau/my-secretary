@@ -13,7 +13,7 @@ const FormData = require('form-data');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { createSummaryFlex, createReminderFlex, createConflictFlex, createSuccessFlex, createCalendarListFlex, createFreeSlotsFlex } = require('./lib/flex');
+const { createSummaryFlex, createReminderFlex, createConflictFlex, createSuccessFlex, createCalendarListFlex, createFreeSlotsFlex, createDatePickerFlex } = require('./lib/flex');
 
 const app = express();
 const config = getConfig();
@@ -700,21 +700,43 @@ async function handlePostbackEvent(event) {
   if (action === 'reschedule_event') {
     const eventId = data.get('id');
     const summary = data.get('summary');
-    const today = formatInTimeZone(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
-    
-    // Find free slots for today to suggest
-    const freeResult = await tools.get_free_slots({ date: today });
-    if (freeResult.success && freeResult.useFlex) {
-      const flexMsg = freeResult.flex;
-      // Update altText to be specific
-      flexMsg.altText = `ช่วงเวลาว่างสำหรับเลื่อนนัดเรื่อง ${summary}`;
-      flexMsg.contents.body.contents[0].text = `เลื่อนนัด: ${summary}`;
-      flexMsg.contents.body.contents[1].text = `เลือกเวลาใหม่ที่ต้องการได้เลยค่ะ`;
+    const datePicker = createDatePickerFlex(eventId, summary);
+    return client.replyMessage({
+      replyToken: event.replyToken,
+      messages: [datePicker]
+    });
+  }
 
-      return client.replyMessage({
-        replyToken: event.replyToken,
-        messages: [flexMsg]
-      });
+  if (action === 'select_reschedule_date') {
+    const eventId = data.get('id');
+    const summary = data.get('summary');
+    let selectedDate = data.get('date'); // 'today', 'tomorrow', or undefined (from picker)
+
+    if (!selectedDate && event.postback.params && event.postback.params.date) {
+      selectedDate = event.postback.params.date;
+    }
+
+    if (selectedDate === 'today') {
+      selectedDate = formatInTimeZone(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
+    } else if (selectedDate === 'tomorrow') {
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      selectedDate = formatInTimeZone(tomorrow, 'Asia/Bangkok', 'yyyy-MM-dd');
+    }
+
+    if (selectedDate) {
+      const freeResult = await tools.get_free_slots({ date: selectedDate });
+      if (freeResult.success && freeResult.useFlex) {
+        const flexMsg = freeResult.flex;
+        flexMsg.altText = `ช่วงเวลาว่างสำหรับเลื่อนนัดเรื่อง ${summary}`;
+        flexMsg.contents.body.contents[0].text = `เลื่อนนัด: ${summary}`;
+        flexMsg.contents.body.contents[1].text = `เลือกเวลาในวันที่ ${selectedDate} ค่ะ`;
+
+        return client.replyMessage({
+          replyToken: event.replyToken,
+          messages: [flexMsg]
+        });
+      }
     }
   }
 
