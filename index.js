@@ -4,6 +4,7 @@ const { program } = require('commander');
 const { sendLineMessage } = require('./lib/line');
 const { getConfig, saveConfig } = require('./lib/config');
 const { getAuthUrl, setToken, listCalendars, listUpcomingEvents } = require('./lib/calendar');
+const { setupRichMenu } = require('./lib/line');
 const { format, isToday, parseISO } = require('date-fns');
 
 program
@@ -119,6 +120,19 @@ program
   .action((id) => {
     saveConfig({ selectedCalendarId: id });
     console.log(`Selected calendar updated to: ${id}`);
+  });
+
+program
+  .command('setup-menu')
+  .description('Setup the LINE Rich Menu for easy access')
+  .action(async () => {
+    try {
+      console.log('Setting up Rich Menu...');
+      const richMenuId = await setupRichMenu();
+      console.log(`Rich Menu setup complete! ID: ${richMenuId}`);
+    } catch (error) {
+      console.error('Failed:', error.message);
+    }
   });
 
 program.parse(process.argv);
