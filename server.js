@@ -27,6 +27,20 @@ const groqTools = [
   {
     type: "function",
     function: {
+      name: "get_schedule_summary",
+      description: "ดูสรุปนัดหมายและงานค้างสำหรับวันที่ระบุ (ใช้เมื่อเจ้านายถามว่าวันนี้/วันไหนมีอะไรบ้าง หรือขอดูสรุปงาน)",
+      parameters: {
+        type: "object",
+        properties: {
+          date: { type: "string", description: "วันที่ต้องการดู (YYYY-MM-DD เช่น 2024-05-04)" },
+        },
+        required: ["date"],
+      },
+    }
+  },
+  {
+    type: "function",
+    function: {
       name: "list_calendar_events",
       description: "ดูรายการนัดหมายที่กำลังจะมาถึงใน Google Calendar",
       parameters: { type: "object", properties: {} },
@@ -165,6 +179,22 @@ const groqTools = [
 ];
 
 const tools = {
+  get_schedule_summary: async (args) => {
+    try {
+      console.log('[TOOL]: get_schedule_summary', args);
+      const targetDate = parseISO(args.date);
+      const data = await getDailySummaryData(targetDate);
+      
+      const dayNames = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."];
+      const monthNames = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+      const label = `วัน${dayNames[targetDate.getDay()]}${targetDate.getDate()} ${monthNames[targetDate.getMonth()]}`;
+      
+      const flexMessage = createSummaryFlex(data.rawNotionTasks, data.rawCalendarEvents, `รายการสำหรับ${label}ค่ะ`);
+      return { success: true, useFlex: true, flex: flexMessage };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
   create_calendar_event: async (args) => {
     try {
       console.log('[TOOL]: create_calendar_event (Smart Check)', args);
@@ -575,10 +605,13 @@ async function handleEvent(event) {
 
     // Improved Summary/Schedule Intent Detection
     const isSummaryRequest = /งานค้าง|รายการงาน|งานที่ยังไม่เสร็จ/.test(userMessage) || 
-                             ((/นัด|ตาราง|งาน|รายการ/.test(userMessage)) && (/วันนี้|พรุ่งนี้|วัน/.test(userMessage)));
+                             ((/นัด|ตาราง|งาน|รายการ|มีอะไร|ทำอะไร/.test(userMessage)) && (/วันนี้|พรุ่งนี้|วัน/.test(userMessage)));
     
     if (isSummaryRequest) {
-      return replySummary(event.replyToken, userMessage);
+      return replySummary(event.replyToken, userMessage).catch(err => {
+        console.error('replySummary error:', err);
+        return replyWithAI(event.replyToken, userMessage, userProfile); // Fallback to AI
+      });
     }
 
     // General questions including "What's on for tomorrow/today" goes through AI with tools
@@ -608,10 +641,13 @@ async function handleAudioEvent(event) {
 
       // Check for summary/schedule intent in transcription
       const isSummaryRequest = /งานค้าง|รายการงาน|งานที่ยังไม่เสร็จ/.test(transcription) || 
-                               ((/นัด|ตาราง|งาน|รายการ/.test(transcription)) && (/วันนี้|พรุ่งนี้|วัน/.test(transcription)));
+                               ((/นัด|ตาราง|งาน|รายการ|มีอะไร|ทำอะไร/.test(transcription)) && (/วันนี้|พรุ่งนี้|วัน/.test(transcription)));
       
       if (isSummaryRequest) {
-        return replySummary(event.replyToken, transcription);
+        return replySummary(event.replyToken, transcription).catch(err => {
+          console.error('replySummary error (Audio):', err);
+          return replyWithAI(event.replyToken, transcription, userProfile);
+        });
       }
 
       // Treat transcription as text message
