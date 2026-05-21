@@ -446,99 +446,126 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
   }
   
   console.log('--- AI INTERACTION START ---');
-  console.log(`[PROMPT]: ${prompt}`);
-  if (systemInstruction) console.log(`[SYSTEM]: ${systemInstruction}`);
-
   const collectedFlex = [];
+  const models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+  let currentModelIndex = 0;
 
-  try {
-    const messages = [
-      { role: "system", content: systemInstruction },
-      { role: "user", content: prompt }
-    ];
+  const messages = [
+    { role: "system", content: systemInstruction },
+    { role: "user", content: prompt }
+  ];
 
-    for (let i = 0; i < 5; i++) { // Support up to 5 rounds of tool calling
-      const payload = {
-        model: "llama-3.3-70b-versatile",
-        messages: messages,
-        temperature: 0.7,
-      };
+  for (let i = 0; i < 5; i++) {
+    const payload = {
+      model: models[currentModelIndex],
+      messages: messages,
+      temperature: 0.7,
+    };
 
-      if (useTools) {
-        payload.tools = groqTools;
-        payload.tool_choice = "auto";
-      }
-
-      // Add a small nudge to system instruction if tool use fails
-      if (i > 0) {
-        messages[0].content += "\n(โปรดใช้รูปแบบ Tool Calling ที่ถูกต้องด้วยการใส่ช่องว่างให้ครบถ้วน)";
-      }
-
-      let response;
-      try {
-        response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
-          headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
-        });
-      } catch (error) {
-        console.error('[AI ROUND ERROR]:', error.response ? JSON.stringify(error.response.data) : error.message);
-        // CRITICAL: Return what we have so far instead of null
-        if (collectedFlex.length > 0) {
-          return { content: "ขออภัยค่ะเจ้านาย ระบบ AI ติดขัดนิดหน่อย แต่เลขาเตรียมข้อมูลส่วนนี้มาให้แล้วค่ะ:", flexMessages: collectedFlex };
-        }
-        return null;
-      }
-
-      const message = response.data.choices[0].message;
-      messages.push(message);
-
-      if (message.tool_calls && message.tool_calls.length > 0) {
-        console.log(`[AI RESPONSE]: Detected ${message.tool_calls.length} tool calls (Round ${i+1})`);
-        
-        for (const toolCall of message.tool_calls) {
-          const functionName = toolCall.function.name;
-          const functionArgs = JSON.parse(toolCall.function.arguments);
-          console.log(`[EXECUTE TOOL]: ${functionName}`, functionArgs);
-          
-          const result = await tools[functionName](functionArgs);
-          console.log(`[TOOL RESULT]: (Summarized for AI)`);
-
-          if (result.useFlex && result.flex) {
-            collectedFlex.push(result.flex);
-            // IMPORTANT: Remove large flex data from tool result before giving it back to AI
-            // This saves massive amounts of tokens and prevents Rate Limit
-            const aiSummary = result.success ? "Success. Flex message sent to user." : `Failed: ${result.error}. Flex message sent to user.`;
-            messages.push({
-              role: "tool",
-              tool_call_id: toolCall.id,
-              name: functionName,
-              content: JSON.stringify({ success: result.success, message: aiSummary })
-            });
-          } else {
-            messages.push({
-              role: "tool",
-              tool_call_id: toolCall.id,
-              name: functionName,
-              content: JSON.stringify(result)
-            });
-          }
-        }
-        // Continue to the next round to let AI see tool results
-      } else {
-        // No more tool calls, return the content
-        console.log(`[AI FINAL RESPONSE]: ${message.content}`);
-        console.log('--- AI INTERACTION END ---');
-        return { content: message.content, flexMessages: collectedFlex };
-      }
+    if (useTools) {
+      payload.tools = groqTools;
+      payload.tool_choice = "auto";
     }
-    
-    console.warn('[AI WARNING]: Max tool call rounds reached.');
-    return { content: messages[messages.length - 1].content, flexMessages: collectedFlex };
-  } catch (error) {
-    const errorDetail = error.response ? JSON.stringify(error.response.data) : error.message;
-    console.error('[AI ERROR]:', errorDetail);
-    console.log('--- AI INTERACTION FAILED ---');
-    return null;
+
+    if (i > 0) {
+      messages[0].content += "\n(โปรดใช้รูปแบบ Tool Calling ที่ถูกต้อง)";
+    }
+
+    let response;
+    try {
+      response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
+        headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
+      });
+    } catch (error) {
+      const isRateLimit = error.response && error.response.status === 429;
+      if (isRateLimit && currentModelIndex < models.length - 1) {
+        console.warn(`[AI WARNING]: Model ${models[currentModelIndex]} hit rate limit. Falling back to ${models[currentModelIndex + 1]}...`);
+        currentModelIndex++;
+        i--; // Retry the same round with the new model
+        continue;
+      }
+      
+      console.error('[AI ROUND ERROR]:', error.response ? JSON.stringify(error.response.data) : error.message);
+      if (collectedFlex.length > 0) {
+        return { content: "ขออภัยค่ะเจ้านาย ระบบ AI ติดขัดนิดหน่อย แต่เลขาเตรียมข้อมูลส่วนนี้มาให้แล้วค่ะ:", flexMessages: collectedFlex };
+      }
+      return null;
+    }
+    // ... rest of the logic remains same but uses response.data
+    const message = response.data.choices[0].message;
+    messages.push(message);
+
+    if (message.tool_calls && message.tool_calls.length > 0) {
+      console.log(`[AI RESPONSE]: Detected ${message.tool_calls.length} tool calls (Round ${i+1})`);
+      
+      for (const toolCall of message.tool_calls) {
+        const functionName = toolCall.function.name;
+        const functionArgs = JSON.parse(toolCall.function.arguments);
+        console.log(`[EXECUTE TOOL]: ${functionName}`, functionArgs);
+        
+        const result = await tools[functionName](functionArgs);
+        console.log(`[TOOL RESULT]: (Summarized for AI)`);
+
+        if (result.useFlex && result.flex) {
+          collectedFlex.push(result.flex);
+          const aiSummary = result.success ? "Success. Flex message sent." : `Failed: ${result.error}. Flex message sent.`;
+          messages.push({
+            role: "tool",
+            tool_call_id: toolCall.id,
+            name: functionName,
+            content: JSON.stringify({ success: result.success, message: aiSummary })
+          });
+        } else {
+          messages.push({
+            role: "tool",
+            tool_call_id: toolCall.id,
+            name: functionName,
+            content: JSON.stringify(result)
+          });
+        }
+      }
+    } else {
+      console.log(`[AI FINAL RESPONSE]: ${message.content}`);
+      console.log('--- AI INTERACTION END ---');
+      return { content: message.content, flexMessages: collectedFlex };
+    }
   }
+  return { content: messages[messages.length - 1].content, flexMessages: collectedFlex };
+}
+
+/**
+ * สกัดข้อมูลนัดหมายแบบด่วน (วันที่ เวลา หัวข้อ)
+ */
+function tryStaticParseAddEvent(text) {
+  // Pattern: วันที่ 26 ประชุมกับทีมcan เวลา 17.30-19.30
+  // Pattern: นัดวันที่ 26 ... เวลา 17.30
+  const dateMatch = text.match(/วันที่\s*(\d{1,2})/);
+  const timeMatch = text.match(/เวลา\s*(\d{1,2}[:.]\d{2})\s*-\s*(\d{1,2}[:.]\d{2})/);
+  
+  if (dateMatch && timeMatch) {
+    const day = dateMatch[1].padStart(2, '0');
+    const startTime = timeMatch[1].replace('.', ':');
+    const endTime = timeMatch[2].replace('.', ':');
+    
+    // Extract title (remove date and time parts)
+    let title = text.replace(/วันที่\s*\d{1,2}/, '')
+                   .replace(/เวลา\s*\d{1,2}[:.]\d{2}\s*-\s*\d{1,2}[:.]\d{2}/, '')
+                   .replace(/เพิ่มนัด|จดนัด|นัดให้หน่อย|ให้เลขา|หน่อย/, '')
+                   .trim();
+    
+    if (title.length > 0) {
+      const now = new Date();
+      const month = (now.getMonth() + 1).toString().padStart(2, '0');
+      const year = now.getFullYear();
+      
+      return {
+        summary: title,
+        startTime: `${year}-${month}-${day}T${startTime}:00+07:00`,
+        endTime: `${year}-${month}-${day}T${endTime}:00+07:00`
+      };
+    }
+  }
+  return null;
 }
 
 async function callGroqVision(imageBuffer, prompt = "ช่วยวิเคราะห์รูปนี้อย่างละเอียดและสรุปใจความสำคัญให้เจ้านายหน่อยค่ะ") {
@@ -979,6 +1006,16 @@ async function replyWithAI(replyToken, userMessage, userProfile) {
   const now = new Date();
   const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
   
+  // CRITICAL FIX: Try Static Parsing first to bypass AI and save tokens
+  const staticAdd = tryStaticParseAddEvent(userMessage);
+  if (staticAdd) {
+    console.log('[STATIC PARSE SUCCESS]:', staticAdd);
+    const result = await tools.create_calendar_event(staticAdd);
+    if (result.useFlex && result.flex) {
+      return client.replyMessage({ replyToken, messages: [result.flex] });
+    }
+  }
+
   // Get memory context
   const memoryContext = searchMemory(userMessage);
   const wakeUpContext = getWakeUpContext();
