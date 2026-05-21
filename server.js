@@ -608,9 +608,13 @@ async function handleEvent(event) {
       console.warn('[LINE ERROR]: Could not fetch user profile:', e.message);
     }
 
-    // Improved Summary/Schedule Intent Detection
-    const isSummaryRequest = /งานค้าง|รายการงาน|งานที่ยังไม่เสร็จ/.test(userMessage) || 
-                             ((/นัด|ตาราง|งาน|รายการ|มีอะไร|ทำอะไร/.test(userMessage)) && (/วันนี้|พรุ่งนี้|วัน/.test(userMessage)));
+    // Improved Summary/Schedule Intent Detection (Exclude "Add" actions and specific times)
+    const hasAddVerb = /เพิ่ม|จด|ลง|บันทึก|ช่วยนัด/.test(userMessage);
+    const hasTimePattern = /\d{1,2}[:.]\d{2}/.test(userMessage);
+    
+    const isSummaryRequest = (/งานค้าง|รายการงาน|งานที่ยังไม่เสร็จ/.test(userMessage) || 
+                             ((/นัด|ตาราง|งาน|รายการ|มีอะไร|ทำอะไร/.test(userMessage)) && (/วันนี้|พรุ่งนี้|วัน/.test(userMessage)))) &&
+                             !hasAddVerb && !hasTimePattern;
     
     if (isSummaryRequest) {
       try {
@@ -649,8 +653,12 @@ async function handleAudioEvent(event) {
       } catch (e) {}
 
       // Check for summary/schedule intent in transcription
-      const isSummaryRequest = /งานค้าง|รายการงาน|งานที่ยังไม่เสร็จ/.test(transcription) || 
-                               ((/นัด|ตาราง|งาน|รายการ|มีอะไร|ทำอะไร/.test(transcription)) && (/วันนี้|พรุ่งนี้|วัน/.test(transcription)));
+      const hasAddVerb = /เพิ่ม|จด|ลง|บันทึก|ช่วยนัด/.test(transcription);
+      const hasTimePattern = /\d{1,2}[:.]\d{2}/.test(transcription);
+
+      const isSummaryRequest = (/งานค้าง|รายการงาน|งานที่ยังไม่เสร็จ/.test(transcription) || 
+                               ((/นัด|ตาราง|งาน|รายการ|มีอะไร|ทำอะไร/.test(transcription)) && (/วันนี้|พรุ่งนี้|วัน/.test(transcription)))) &&
+                               !hasAddVerb && !hasTimePattern;
       
       if (isSummaryRequest) {
         return replySummary(event.replyToken, transcription).catch(err => {
@@ -996,6 +1004,11 @@ ${wakeUpContext || '(ไม่มีบริบทโครงการ)'}
      * ห้ามใช้ชื่อหัวข้องานเป็น pageId โดยตรงเด็ดขาด เพราะ Notion ต้องการ UUID เท่านั้น
    - **การแจ้งเตือน**: สามารถสั่งให้เลขาเปิด/ปิดแจ้งเตือนงานที่มีอยู่แล้วได้โดยการส่ง remind: true/false ผ่าน update_notion_task
 4. การวิเคราะห์: ทุกครั้งที่มีนัดหรือแจ้งเตือน ต้องสรุปใจความและเสนอไอเดียเตรียมตัวสั้นๆ เสมอ
+
+กฎการเลือกใช้เครื่องมือ (Tool Selection Rules):
+- หากเจ้านาย "ระบุเวลา" และ "หัวข้อ" มาให้ครบ -> ให้ใช้ create_calendar_event เพื่อลงนัดทันที
+- หากเจ้านายแค่ "ถามหาตารางงาน" หรือ "ขอดูสรุป" (เช่น วันนี้มีอะไรบ้าง) -> ให้ใช้ get_schedule_summary เพื่อแสดงการ์ดสรุปสวยงาม
+- หากเจ้านาย "สั่งงาน" ที่ไม่มีเวลาชัดเจน -> ให้ใช้ add_notion_task
 
 เวลาปัจจุบัน: ${bangkokTime} (GMT+7)
 ปีปัจจุบัน: ${new Date().getFullYear()} (พ.ศ. ${new Date().getFullYear() + 543})`;
