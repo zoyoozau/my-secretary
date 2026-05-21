@@ -474,9 +474,19 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
         messages[0].content += "\n(โปรดใช้รูปแบบ Tool Calling ที่ถูกต้องด้วยการใส่ช่องว่างให้ครบถ้วน)";
       }
 
-      const response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
-        headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
-      });
+      let response;
+      try {
+        response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
+          headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
+        });
+      } catch (error) {
+        console.error('[AI ROUND ERROR]:', error.response ? JSON.stringify(error.response.data) : error.message);
+        // CRITICAL: Return what we have so far instead of null
+        if (collectedFlex.length > 0) {
+          return { content: "ขออภัยค่ะเจ้านาย ระบบ AI ติดขัดนิดหน่อย แต่เลขาเตรียมข้อมูลส่วนนี้มาให้แล้วค่ะ:", flexMessages: collectedFlex };
+        }
+        return null;
+      }
 
       const message = response.data.choices[0].message;
       messages.push(message);
@@ -490,18 +500,27 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
           console.log(`[EXECUTE TOOL]: ${functionName}`, functionArgs);
           
           const result = await tools[functionName](functionArgs);
-          console.log(`[TOOL RESULT]:`, result);
+          console.log(`[TOOL RESULT]: (Summarized for AI)`);
 
           if (result.useFlex && result.flex) {
             collectedFlex.push(result.flex);
+            // IMPORTANT: Remove large flex data from tool result before giving it back to AI
+            // This saves massive amounts of tokens and prevents Rate Limit
+            const aiSummary = result.success ? "Success. Flex message sent to user." : `Failed: ${result.error}. Flex message sent to user.`;
+            messages.push({
+              role: "tool",
+              tool_call_id: toolCall.id,
+              name: functionName,
+              content: JSON.stringify({ success: result.success, message: aiSummary })
+            });
+          } else {
+            messages.push({
+              role: "tool",
+              tool_call_id: toolCall.id,
+              name: functionName,
+              content: JSON.stringify(result)
+            });
           }
-
-          messages.push({
-            role: "tool",
-            tool_call_id: toolCall.id,
-            name: functionName,
-            content: JSON.stringify(result)
-          });
         }
         // Continue to the next round to let AI see tool results
       } else {
