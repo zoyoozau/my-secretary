@@ -1,27 +1,29 @@
 require('dotenv').config();
 const { google } = require('googleapis');
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
+const { getConfig } = require('./lib/config');
 
-const CONFIG_PATH = path.join(os.homedir(), '.secretary_config.json');
+function redact(value) {
+  if (!value) return '(missing)';
+  const text = String(value);
+  return text.length <= 8 ? '********' : `${text.slice(0, 4)}…${text.slice(-4)}`;
+}
 
 async function check() {
   console.log('--- GOOGLE CALENDAR DIAGNOSTIC ---');
   
-  const config = fs.existsSync(CONFIG_PATH) ? JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) : {};
+  const config = getConfig() || {};
   
   const clientId = config.googleClientId;
   const clientSecret = config.googleClientSecret;
   const tokens = config.googleTokens;
 
   if (!clientId || !clientSecret || !tokens) {
-    console.error('❌ Missing credentials in ~/.secretary_config.json');
+    console.error('❌ Missing Google credentials in environment variables or ~/.secretary_config.json');
     return;
   }
 
-  console.log(`Checking Client ID: ${clientId.substring(0, 20)}...`);
-  console.log(`Checking Client Secret: ${clientSecret.substring(0, 10)}...`);
+  console.log(`Checking Client ID: ${redact(clientId)}`);
+  console.log(`Checking Client Secret: ${redact(clientSecret)}`);
 
   const oAuth2Client = new google.auth.OAuth2(clientId, clientSecret, 'http://127.0.0.1');
   oAuth2Client.setCredentials(tokens);
@@ -36,11 +38,9 @@ async function check() {
     const res = await calendar.calendarList.list();
     console.log(`✅ Success! Found ${res.data.items.length} calendars.`);
     
-    console.log('\n--- RENDER CONFIGURATION GUIDE ---');
-    console.log('Use these EXACT values in Render Environment Variables:');
-    console.log(`GOOGLE_CLIENT_ID: ${clientId}`);
-    console.log(`GOOGLE_CLIENT_SECRET: ${clientSecret}`);
-    console.log(`GOOGLE_TOKENS: ${JSON.stringify(credentials)}`);
+    console.log('\n✅ Credentials and tokens are valid.');
+    console.log('Copy secrets to Render directly from the secure source; this diagnostic intentionally never prints them.');
+    console.log(`Token expiry: ${credentials.expiry_date ? new Date(credentials.expiry_date).toISOString() : '(not provided)'}`);
     
   } catch (error) {
     console.error('❌ DIAGNOSTIC FAILED:', error.message);

@@ -5,6 +5,10 @@ const { getConfig, saveConfig } = require('./lib/config');
 async function forceRefresh() {
   console.log('--- FORCING Token Refresh with Scopes (Fixed) ---');
   const config = getConfig();
+  if (!config || !config.googleClientId || !config.googleClientSecret || !config.googleTokens?.refresh_token) {
+    console.error('❌ Google credentials or refresh token are missing.');
+    return;
+  }
   
   const oAuth2Client = new google.auth.OAuth2(
     config.googleClientId,
@@ -22,18 +26,16 @@ async function forceRefresh() {
     const accessToken = resRefresh.token;
     console.log('✅ Access Token obtained!');
     
-    // Test creation directly with the new token
+    // Verify read access without creating a surprise calendar event.
     const calendar = google.calendar({ version: 'v3', auth: oAuth2Client });
-    console.log('Testing event creation...');
-    const res = await calendar.events.insert({
-      calendarId: 'primary',
-      resource: {
-        summary: 'REFRESHED SUCCESS TEST',
-        start: { dateTime: new Date().toISOString() },
-        end: { dateTime: new Date(Date.now() + 3600000).toISOString() }
-      }
+    console.log('Testing calendar read access...');
+    await calendar.events.list({
+      calendarId: config.selectedCalendarId || 'primary',
+      timeMin: new Date().toISOString(),
+      maxResults: 1,
+      singleEvents: true
     });
-    console.log('🚀 SUCCESS! Event created at:', res.data.htmlLink);
+    console.log('🚀 SUCCESS! Calendar access verified.');
     
     // If successful, update the config
     saveConfig({ 

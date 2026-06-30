@@ -1,0 +1,449 @@
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const test = require('node:test');
+
+const { createSecretaryBot } = require('../server');
+const { UpstashMemoryStore, createMemoryService } = require('../lib/memory');
+const { UpstashRuntimeStateStore } = require('../lib/runtime-state');
+const { FakeRedis } = require('../test-support/fake-redis');
+
+const OWNER = 'owner-user';
+const BASE_CONFIG = {
+  channelAccessToken: 'line-token',
+  channelSecret: 'line-secret',
+  userId: OWNER
+};
+
+function createLineMock() {
+  const replies = [];
+  const pushes = [];
+  return {
+    replies,
+    pushes,
+    client: {
+      getProfile: async () => ({ displayName: 'เจ้านาย' }),
+      replyMessage: async request => {
+        replies.push(request);
+        return {};
+      },
+      pushMessage: async (request, retryKey) => {
+        pushes.push({ request, retryKey });
+        return {};
+      }
+    }
+  };
+}
+
+function textEvent(text, replyToken = 'reply-token') {
+  return {
+    type: 'message',
+    replyToken,
+    source: { userId: OWNER },
+    message: { type: 'text', text }
+  };
+}
+
+function postbackEvent(data, params = undefined, replyToken = 'postback-token') {
+  return {
+    type: 'postback',
+    replyToken,
+    source: { userId: OWNER },
+    postback: { data, params }
+  };
+}
+
+function findActionData(value, prefix) {
+  if (!value || typeof value !== 'object') return null;
+  if (typeof value.data === 'string' && value.data.startsWith(prefix)) return value.data;
+  for (const child of Object.values(value)) {
+    const found = findActionData(child, prefix);
+    if (found) return found;
+  }
+  return null;
+}
+
+function createBot({ line, stateFilePath, config = BASE_CONFIG, env, services = {}, httpClient } = {}) {
+  return createSecretaryBot({
+    config,
+    env,
+    stateFilePath,
+    lineClient: line.client,
+    lineContentClient: {},
+    webhookMiddleware: (req, res, next) => next(),
+    httpClient,
+    now: () => new Date('2026-06-30T05:00:00.000Z'),
+    services: {
+      ensureMemoryStorageReady: () => {},
+      getMemoryContext: () => 'ยังไม่มีข้อมูลระยะยาวที่บันทึกไว้',
+      ...services
+    }
+  });
+}
+
+test('adds a calendar event through LINE while preserving parsed times', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  let created;
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    services: {
+      listEvents: async () => [],
+      createEvent: async (...args) => {
+        created = args;
+        return { htmlLink: 'https://calendar.test/event' };
+      }
+    }
+  });
+
+  await bot.handleEvent(textEvent('ช่วยเพิ่มนัด วันที่ 15 ประชุมทีมชุมชน เวลา 10.00-11.30 หน่อย'));
+
+  assert.deepEqual(created, [
+    'ประชุมทีมชุมชน',
+    '2026-07-15T10:00:00+07:00',
+    '2026-07-15T11:30:00+07:00',
+    { location: undefined, description: undefined }
+  ]);
+  assert.equal(line.replies.length, 1);
+  assert.equal(line.replies[0].messages[0].type, 'flex');
+});
+
+test('rejects non-owner LINE events without mutating Calendar', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  let createCalls = 0;
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    services: {
+      listEvents: async () => [],
+      createEvent: async () => { createCalls++; }
+    }
+  });
+  const event = textEvent('เพิ่มนัด วันที่ 15 ประชุม เวลา 10.00-11.00');
+  event.source.userId = 'not-the-owner';
+
+  await bot.handleEvent(event);
+
+  assert.equal(createCalls, 0);
+  assert.match(line.replies[0].messages[0].text, /ผู้ช่วยส่วนตัว/);
+});
+
+test('conflict confirmation survives a bot restart before creating the event', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const stateFilePath = path.join(directory, 'state.json');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const firstLine = createLineMock();
+  const firstBot = createBot({
+    line: firstLine,
+    stateFilePath,
+    services: {
+      listEvents: async () => [{
+        summary: 'นัดเดิม',
+        start: { dateTime: '2026-07-15T10:15:00+07:00' },
+        end: { dateTime: '2026-07-15T10:45:00+07:00' }
+      }]
+    }
+  });
+
+  await firstBot.handleEvent(textEvent('เพิ่มนัด วันที่ 15 ประชุมทีมชุมชน เวลา 10.00-11.30'));
+  const confirmationData = findActionData(firstLine.replies[0], 'action=confirm_create_event');
+  assert.ok(confirmationData);
+
+  const secondLine = createLineMock();
+  let created;
+  const secondBot = createBot({
+    line: secondLine,
+    stateFilePath,
+    services: {
+      createEvent: async (...args) => {
+        created = args;
+        return { htmlLink: 'https://calendar.test/confirmed' };
+      }
+    }
+  });
+  await secondBot.handleEvent(postbackEvent(confirmationData));
+
+  assert.equal(created[0], 'ประชุมทีมชุมชน');
+  assert.equal(created[1], '2026-07-15T10:00:00+07:00');
+  assert.equal(secondLine.replies[0].messages[0].type, 'flex');
+});
+
+test('reschedules with the original duration and patches no summary', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  let updateArgs;
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    services: {
+      getEvent: async () => ({
+        id: 'event-1',
+        summary: 'ประชุมชื่อยาวที่ต้องอยู่ครบ',
+        start: { dateTime: '2026-07-14T10:00:00+07:00' },
+        end: { dateTime: '2026-07-14T11:00:00+07:00' }
+      }),
+      listEvents: async () => [],
+      updateEvent: async (...args) => {
+        updateArgs = args;
+        return { summary: 'ประชุมชื่อยาวที่ต้องอยู่ครบ', htmlLink: 'https://calendar.test/rescheduled' };
+      }
+    }
+  });
+
+  await bot.handleEvent(postbackEvent('action=select_reschedule_date&id=event-1&date=2026-07-16'));
+  const executeData = findActionData(line.replies[0], 'action=execute_reschedule');
+  assert.ok(executeData);
+  await bot.handleEvent(postbackEvent(executeData, undefined, 'execute-token'));
+
+  assert.deepEqual(updateArgs, [
+    'event-1',
+    null,
+    '2026-07-16T08:00:00+07:00',
+    '2026-07-16T09:00:00+07:00'
+  ]);
+  assert.doesNotMatch(executeData, /summary=/);
+});
+
+test('routes a Groq tool call into mocked Notion and replies on LINE', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  const requests = [];
+  let notionArgs;
+  const httpClient = {
+    post: async (url, payload) => {
+      requests.push({ url, payload });
+      if (requests.length === 1) {
+        return {
+          data: {
+            choices: [{
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [{
+                  id: 'tool-1',
+                  type: 'function',
+                  function: {
+                    name: 'add_notion_task',
+                    arguments: JSON.stringify({ title: 'เตรียมเอกสารชุมชน', priority: 'High' })
+                  }
+                }]
+              }
+            }]
+          }
+        };
+      }
+      return { data: { choices: [{ message: { role: 'assistant', content: 'จดให้แล้วค่ะ' } }] } };
+    }
+  };
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    config: { ...BASE_CONFIG, groqApiKey: 'groq-test-key' },
+    httpClient,
+    services: {
+      listPendingNotionTasks: async () => [],
+      addNotionTask: async (...args) => {
+        notionArgs = args;
+        return { url: 'https://notion.test/task' };
+      }
+    }
+  });
+
+  await bot.handleEvent(textEvent('ช่วยจดงานเตรียมเอกสารชุมชน'));
+
+  assert.equal(requests.length, 2);
+  assert.ok(Array.isArray(requests[0].payload.tools));
+  assert.equal(notionArgs[0], 'เตรียมเอกสารชุมชน');
+  assert.equal(notionArgs[2], 'High');
+  assert.equal(line.replies[0].messages[0].type, 'flex');
+});
+
+test('daily summary remains deduplicated after a bot restart', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const stateFilePath = path.join(directory, 'state.json');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const services = {
+    listPendingNotionTasks: async () => [],
+    listEvents: async () => []
+  };
+
+  const firstLine = createLineMock();
+  const firstBot = createBot({ line: firstLine, stateFilePath, services });
+  assert.equal(await firstBot.sendPushSummary(), true);
+  assert.equal(firstLine.pushes.length, 1);
+  assert.match(firstLine.pushes[0].retryKey, /^[0-9a-f-]{36}$/);
+
+  const secondLine = createLineMock();
+  const secondBot = createBot({ line: secondLine, stateFilePath, services });
+  assert.equal(await secondBot.sendPushSummary(), false);
+  assert.equal(secondLine.pushes.length, 0);
+});
+
+test('Notion and Calendar reminders remain deduplicated after restart', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const stateFilePath = path.join(directory, 'state.json');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const config = {
+    ...BASE_CONFIG,
+    notionApiKey: 'notion-key',
+    notionDatabaseId: 'notion-database',
+    googleTokens: { access_token: 'calendar-token' }
+  };
+  const services = {
+    listPendingNotionTasks: async () => [{
+      id: 'task-1',
+      title: 'ส่งเอกสาร',
+      date: '2026-06-30T12:04:00+07:00',
+      remind: true,
+      url: 'https://notion.test/task-1'
+    }],
+    listUpcomingEvents: async () => [{
+      id: 'event-1',
+      summary: 'ประชุมชุมชน',
+      start: { dateTime: '2026-06-30T12:10:00+07:00' },
+      location: 'ศาลาชุมชน',
+      htmlLink: 'https://calendar.test/event-1'
+    }]
+  };
+
+  const firstLine = createLineMock();
+  const firstBot = createBot({ line: firstLine, stateFilePath, config, services });
+  await firstBot.checkNotionReminders();
+  await firstBot.checkCalendarReminders();
+  assert.equal(firstLine.pushes.length, 2);
+
+  const secondLine = createLineMock();
+  const secondBot = createBot({ line: secondLine, stateFilePath, config, services });
+  await secondBot.checkNotionReminders();
+  await secondBot.checkCalendarReminders();
+  assert.equal(secondLine.pushes.length, 0);
+});
+
+test('startup validates Notion before serving traffic', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const line = createLineMock();
+  let validationCalls = 0;
+  const bot = createSecretaryBot({
+    config: {
+      ...BASE_CONFIG,
+      notionApiKey: 'notion-key',
+      notionDatabaseId: 'notion-database'
+    },
+    env: { NODE_ENV: 'test' },
+    stateFilePath: path.join(directory, 'state.json'),
+    lineClient: line.client,
+    lineContentClient: {},
+    webhookMiddleware: (req, res, next) => next(),
+    services: {
+      ensureMemoryStorageReady: () => {},
+      validateNotionSchema: async () => {
+        validationCalls++;
+        return { valid: true };
+      }
+    }
+  });
+  t.after(async () => {
+    await bot.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const server = await bot.start(0);
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/ping`);
+
+  assert.equal(validationCalls, 1);
+  assert.equal(await response.text(), 'pong');
+});
+
+test('summary endpoint requires the production cron secret', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const line = createLineMock();
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    env: { NODE_ENV: 'production', CRON_SECRET: 'cron-test-secret' },
+    services: {
+      listPendingNotionTasks: async () => [],
+      listEvents: async () => []
+    }
+  });
+  const server = bot.app.listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const denied = await fetch(`${baseUrl}/trigger-summary`, {
+    headers: { 'x-cron-secret': 'wrong-secret' }
+  });
+  assert.equal(denied.status, 401);
+  assert.equal(line.pushes.length, 0);
+
+  const accepted = await fetch(`${baseUrl}/trigger-summary`, {
+    headers: { 'x-cron-secret': 'cron-test-secret' }
+  });
+  assert.equal(accepted.status, 200);
+  assert.equal(line.pushes.length, 1);
+});
+
+test('production startup and taught memory work with Upstash persistence', async (t) => {
+  const redis = new FakeRedis();
+  const line = createLineMock();
+  const memory = createMemoryService({ store: new UpstashMemoryStore(redis) });
+  const bot = createSecretaryBot({
+    config: BASE_CONFIG,
+    env: {
+      NODE_ENV: 'production',
+      CRON_SECRET: 'cron-test-secret',
+      UPSTASH_REDIS_REST_URL: 'https://redis.test',
+      UPSTASH_REDIS_REST_TOKEN: 'redis-test-token'
+    },
+    memoryService: memory,
+    stateStore: new UpstashRuntimeStateStore(redis),
+    lineClient: line.client,
+    lineContentClient: {},
+    webhookMiddleware: (req, res, next) => next()
+  });
+  t.after(() => bot.stop());
+
+  await bot.start(0);
+  const result = await bot.tools.remember_user_fact({
+    fact: 'เจ้านายชอบสรุปงานแบบสั้น',
+    category: 'preference'
+  });
+
+  assert.equal(result.success, true);
+  const afterRestart = createMemoryService({ store: new UpstashMemoryStore(redis) });
+  assert.match(await afterRestart.getMemoryContext('สรุปงาน'), /ชอบสรุปงานแบบสั้น/);
+});
+
+test('continues a normal LINE reply when persistent memory is temporarily unavailable', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    config: { ...BASE_CONFIG, groqApiKey: 'groq-test-key' },
+    services: {
+      getMemoryContext: async () => { throw new Error('storage unavailable'); }
+    },
+    httpClient: {
+      post: async () => ({
+        data: { choices: [{ message: { role: 'assistant', content: 'พร้อมช่วยค่ะ' } }] }
+      })
+    }
+  });
+
+  await bot.handleEvent(textEvent('สวัสดี'));
+
+  assert.equal(line.replies[0].messages[0].text, 'พร้อมช่วยค่ะ');
+});

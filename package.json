@@ -1,30 +1,33 @@
 {
   "name": "secretary-bot",
   "version": "1.0.0",
-  "description": "",
+  "description": "A teachable personal secretary on LINE with Google Calendar and Notion integrations",
   "main": "index.js",
   "scripts": {
     "start": "node server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "check": "node --check server.js && node --check index.js && node --check lib/calendar.js && node --check lib/config.js && node --check lib/flex.js && node --check lib/intent.js && node --check lib/line.js && node --check lib/memory.js && node --check lib/notion.js && node --check lib/runtime-config.js && node --check lib/runtime-state.js",
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
-    "@line/bot-sdk": "^11.0.0",
-    "@notionhq/client": "^2.2.15",
-    "axios": "^1.15.2",
+    "@line/bot-sdk": "^11.0.2",
+    "@notionhq/client": "^2.3.0",
+    "@upstash/redis": "^1.38.0",
+    "axios": "^1.18.1",
     "commander": "^14.0.3",
-    "date-fns": "^4.1.0",
+    "date-fns": "^4.4.0",
     "date-fns-tz": "^3.2.0",
-    "dotenv": "^16.4.5",
-    "express": "^4.21.1",
-    "form-data": "^4.0.5",
-    "form-data-encoder": "^1.7.2",
-    "googleapis": "^144.0.0",
-    "node-cron": "^4.2.1",
-    "node-fetch": "^2.7.0"
+    "dotenv": "^16.6.1",
+    "express": "^4.22.2",
+    "form-data": "^4.0.6",
+    "googleapis": "^173.0.0",
+    "node-cron": "^4.5.0"
   },
   "bin": {
     "moo": "index.js"

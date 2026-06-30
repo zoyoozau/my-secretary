@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 require('dotenv').config();
 const { program } = require('commander');
-const { sendLineMessage } = require('./lib/line');
 const { getConfig, saveConfig } = require('./lib/config');
 const { getAuthUrl, setToken, listCalendars, listUpcomingEvents } = require('./lib/calendar');
 const { setupRichMenu, deleteRichMenu } = require('./lib/line');
-const { format, isToday, parseISO } = require('date-fns');
 
 program
   .name('moo')

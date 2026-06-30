@@ -1,0 +1,51 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+
+const { REQUIRED_NOTION_PROPERTIES, validateNotionSchema } = require('../lib/notion');
+
+function validProperties() {
+  const properties = {};
+  for (const [name, type] of Object.entries(REQUIRED_NOTION_PROPERTIES)) {
+    properties[name] = { type, [type]: {} };
+  }
+  properties.Status.select.options = ['To Do', 'In Progress', 'Done'].map(name => ({ name }));
+  properties.Priority.select.options = ['Low', 'Medium', 'High'].map(name => ({ name }));
+  return properties;
+}
+
+test('accepts the Notion schema required by task flows', async () => {
+  const client = {
+    databases: {
+      retrieve: async () => ({ properties: validProperties() })
+    }
+  };
+
+  const result = await validateNotionSchema({
+    client,
+    config: { notionApiKey: 'test-key', notionDatabaseId: 'test-database' }
+  });
+
+  assert.equal(result.valid, true);
+  assert.equal(result.propertyCount, 8);
+});
+
+test('reports every missing, mistyped and incomplete Notion property', async () => {
+  const properties = validProperties();
+  delete properties.Description;
+  properties.Remind = { type: 'rich_text', rich_text: {} };
+  properties.Status.select.options = [{ name: 'To Do' }];
+  const client = { databases: { retrieve: async () => ({ properties }) } };
+
+  await assert.rejects(
+    validateNotionSchema({
+      client,
+      config: { notionApiKey: 'test-key', notionDatabaseId: 'test-database' }
+    }),
+    error => {
+      assert.match(error.message, /missing "Description" \(rich_text\)/);
+      assert.match(error.message, /"Remind" must be checkbox/);
+      assert.match(error.message, /"Status" is missing options: In Progress, Done/);
+      return true;
+    }
+  );
+});

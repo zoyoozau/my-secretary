@@ -1,0 +1,36 @@
+class FakeRedis {
+  constructor() {
+    this.values = new Map();
+    this.setCalls = [];
+  }
+
+  clone(value) {
+    return value === undefined ? undefined : structuredClone(value);
+  }
+
+  async ping() {
+    return 'PONG';
+  }
+
+  async get(key) {
+    return this.values.has(key) ? this.clone(this.values.get(key)) : null;
+  }
+
+  async set(key, value, options) {
+    this.values.set(key, this.clone(value));
+    this.setCalls.push({ key, value: this.clone(value), options });
+    return 'OK';
+  }
+
+  async getdel(key) {
+    const value = await this.get(key);
+    this.values.delete(key);
+    return value;
+  }
+
+  async exists(key) {
+    return this.values.has(key) ? 1 : 0;
+  }
+}
+
+module.exports = { FakeRedis };

@@ -2,6 +2,8 @@ node_modules
 .DS_Store
 .env
 
-# MemPalace per-project files (issue #185)
-mempalace.yaml
-entities.json
+# Local, user-taught assistant memory. Mount a persistent disk and set
+# MEMORY_FILE_PATH in production if the host filesystem is ephemeral.
+data/memory.json
+data/runtime-state.json
+data/*.tmp

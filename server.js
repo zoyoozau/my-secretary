@@ -1,12 +1,16 @@
 require('dotenv').config();
 const express = require('express');
+const crypto = require('crypto');
 const { middleware, messagingApi } = require('@line/bot-sdk');
 const cron = require('node-cron');
 const { getConfig } = require('./lib/config');
-const { listUpcomingEvents, createEvent } = require('./lib/calendar');
-const { addNotionTask, listPendingNotionTasks, updateNotionTask, deleteNotionTask } = require('./lib/notion');
-const { searchMemory, storeInteraction, getWakeUpContext } = require('./lib/memory');
-const { isToday, parseISO, format, differenceInMinutes } = require('date-fns');
+const calendarService = require('./lib/calendar');
+const notionService = require('./lib/notion');
+const memoryService = require('./lib/memory');
+const { assertRuntimeConfiguration } = require('./lib/runtime-config');
+const { createRuntimeStateStore } = require('./lib/runtime-state');
+const { tryStaticParseAddEvent } = require('./lib/intent');
+const { parseISO, differenceInMinutes } = require('date-fns');
 const { formatInTimeZone } = require('date-fns-tz');
 const axios = require('axios');
 const FormData = require('form-data');
@@ -15,12 +19,53 @@ const path = require('path');
 const os = require('os');
 const { createSummaryFlex, createReminderFlex, createConflictFlex, createSuccessFlex, createCalendarListFlex, createFreeSlotsFlex, createDatePickerFlex } = require('./lib/flex');
 
+function createSecretaryBot(options = {}) {
+const runtimeEnv = options.env || process.env;
+const defaultMemoryService = options.memoryService || memoryService.createMemoryService({ env: runtimeEnv });
+const services = options.services || {};
+const {
+  listEvents = calendarService.listEvents,
+  listUpcomingEvents = calendarService.listUpcomingEvents,
+  createEvent = calendarService.createEvent,
+  getEvent = calendarService.getEvent,
+  updateEvent = calendarService.updateEvent,
+  deleteEvent = calendarService.deleteEvent,
+  addNotionTask = notionService.addNotionTask,
+  listPendingNotionTasks = notionService.listPendingNotionTasks,
+  updateNotionTask = notionService.updateNotionTask,
+  deleteNotionTask = notionService.deleteNotionTask,
+  searchNotionTask = notionService.searchNotionTask,
+  validateNotionSchema = notionService.validateNotionSchema,
+  ensureMemoryStorageReady = defaultMemoryService.ensureMemoryStorageReady,
+  forgetMemory = defaultMemoryService.forgetMemory,
+  getMemoryContext = defaultMemoryService.getMemoryContext,
+  listMemories = defaultMemoryService.listMemories,
+  rememberFact = defaultMemoryService.rememberFact
+} = services;
+
 const app = express();
-const config = getConfig();
+const config = options.config === undefined ? getConfig() : options.config;
+const stateStore = options.stateStore || createRuntimeStateStore({
+  env: runtimeEnv,
+  filePath: options.stateFilePath
+});
+const httpClient = options.httpClient || axios;
+const clock = options.now || (() => new Date());
+const BANGKOK_TIME_ZONE = 'Asia/Bangkok';
+
+function getBangkokDayRange(targetDate = clock()) {
+  const date = formatInTimeZone(targetDate, BANGKOK_TIME_ZONE, 'yyyy-MM-dd');
+  const start = parseISO(`${date}T00:00:00+07:00`);
+  const nextDay = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  return {
+    date,
+    timeMin: start.toISOString(),
+    timeMax: nextDay.toISOString()
+  };
+}
 
 if (!config || !config.channelAccessToken || !config.channelSecret || !config.userId) {
-  console.error('Missing LINE configuration (Token, Secret, or User ID).');
-  process.exit(1);
+  throw new Error('Missing LINE configuration (Token, Secret, or User ID).');
 }
 
 const groqTools = [
@@ -57,6 +102,9 @@ const groqTools = [
           summary: { type: "string", description: "หัวข้อนัดหมาย" },
           startTime: { type: "string", description: "เวลาเริ่ม (ISO 8601 with +07:00 เช่น 2024-05-04T10:00:00+07:00)" },
           endTime: { type: "string", description: "เวลาจบ (ISO 8601 with +07:00)" },
+          location: { type: "string", description: "สถานที่หรือที่อยู่ของนัดหมาย ถ้าผู้ใช้ระบุ" },
+          description: { type: "string", description: "รายละเอียด สิ่งที่ต้องเตรียม หรือข้อมูลประกอบนัดหมาย" },
+          force: { type: "boolean", description: "สร้างนัดแม้ตรวจพบนัดซ้อน ใช้เมื่อเจ้านายยืนยันแล้วเท่านั้น" },
         },
         required: ["summary", "startTime", "endTime"],
       },
@@ -175,8 +223,58 @@ const groqTools = [
         required: ["pageId"],
       },
     }
+  },
+  {
+    type: "function",
+    function: {
+      name: "remember_user_fact",
+      description: "บันทึกข้อมูลระยะยาวที่เจ้านายสอน เช่น ความชอบ วิธีทำงาน บุคคลสำคัญ โครงการ หรือบริบทชุมชน ห้ามบันทึกรหัสผ่าน โทเคน หรือ API key",
+      parameters: {
+        type: "object",
+        properties: {
+          fact: { type: "string", description: "ข้อเท็จจริงสั้น กระชับ และมีบริบทพอที่จะนำกลับมาใช้" },
+          category: { type: "string", enum: ["profile", "preference", "person", "project", "community", "workflow", "general"] }
+        },
+        required: ["fact"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_user_memory",
+      description: "ดูว่าเลขาจำข้อมูลระยะยาวอะไรเกี่ยวกับเจ้านาย คน งาน หรือโครงการไว้บ้าง",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "หัวข้อที่ต้องการค้นในความจำ เว้นว่างเพื่อดูรายการล่าสุด" }
+        }
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "forget_user_fact",
+      description: "ลบข้อมูลระยะยาวเมื่อเจ้านายสั่งให้ลืมหรือลบข้อมูลที่จำไว้",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "ข้อความหรือ ID ของข้อมูลที่ต้องการลบ" }
+        },
+        required: ["query"]
+      }
+    }
   }
 ];
+
+function storePendingCalendarCreate(args) {
+  return stateStore.storePendingCalendarCreate(args);
+}
+
+function takePendingCalendarCreate(id) {
+  return stateStore.takePendingCalendarCreate(id);
+}
 
 const tools = {
   get_schedule_summary: async (args) => {
@@ -198,24 +296,36 @@ const tools = {
   create_calendar_event: async (args) => {
     try {
       console.log('[TOOL]: create_calendar_event (Smart Check)', args);
-      const { summary, startTime, endTime } = args;
+      const { summary, startTime, endTime, location, description, force = false } = args;
+      if (!summary || !startTime || !endTime) {
+        return { success: false, error: 'ข้อมูลหัวข้อ เวลาเริ่ม หรือเวลาจบไม่ครบค่ะ' };
+      }
       
       // Smart Check: Conflict Detection
-      const events = await listUpcomingEvents();
       const start = parseISO(startTime);
       const end = parseISO(endTime);
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start >= end) {
+        return { success: false, error: 'รูปแบบเวลานัดหมายไม่ถูกต้องค่ะ' };
+      }
+      const events = await listEvents({
+        timeMin: start.toISOString(),
+        timeMax: end.toISOString(),
+        maxResults: 50
+      });
       
       const conflicts = events.filter(e => {
+        if (e.transparency === 'transparent') return false;
         const eStart = parseISO(e.start.dateTime || e.start.date);
         const eEnd = parseISO(e.end.dateTime || e.end.date);
         return (start < eEnd && end > eStart);
       });
 
-      if (conflicts.length > 0) {
-        const flexMessage = createConflictFlex(summary, conflicts.map(c => ({ 
+      if (conflicts.length > 0 && !force) {
+        const confirmationId = await storePendingCalendarCreate({ summary, startTime, endTime, location, description, force: true });
+        const flexMessage = createConflictFlex(summary, conflicts.map(c => ({
           summary: c.summary, 
           start: c.start.dateTime || c.start.date 
-        })));
+        })), confirmationId);
         return { 
           success: false, 
           useFlex: true,
@@ -225,7 +335,7 @@ const tools = {
         };
       }
 
-      const result = await createEvent(summary, startTime, endTime);
+      const result = await createEvent(summary, startTime, endTime, { location, description });
       const timeStr = formatInTimeZone(start, 'Asia/Bangkok', 'HH:mm');
       const flexSuccess = createSuccessFlex(summary, 'calendar', { time: timeStr, url: result.htmlLink });
 
@@ -239,7 +349,7 @@ const tools = {
     try {
       console.log('[TOOL]: update_calendar_event', args);
       const { eventId, summary, startTime, endTime } = args;
-      const result = await require('./lib/calendar').updateEvent(eventId, summary, startTime, endTime);
+      const result = await updateEvent(eventId, summary, startTime, endTime);
       return { success: true, event: result };
     } catch (error) {
       console.error('[TOOL ERROR]: update_calendar_event failed:', error.message);
@@ -250,7 +360,7 @@ const tools = {
     try {
       console.log('[TOOL]: delete_calendar_event', args);
       const { eventId } = args;
-      await require('./lib/calendar').deleteEvent(eventId);
+      await deleteEvent(eventId);
       return { success: true };
     } catch (error) {
       console.error('[TOOL ERROR]: delete_calendar_event failed:', error.message);
@@ -260,14 +370,13 @@ const tools = {
   get_free_slots: async (args) => {
     try {
       console.log('[TOOL]: get_free_slots', args);
-      const { date, durationMinutes = 30 } = args;
-      const events = await listUpcomingEvents();
+      const { date, durationMinutes = 30, exactDuration = false } = args;
+      const requestedDuration = Math.max(1, Math.min(Number(durationMinutes) || 30, 24 * 60));
+      const range = getBangkokDayRange(parseISO(date));
+      const events = await listEvents({ timeMin: range.timeMin, timeMax: range.timeMax, maxResults: 100 });
       
       const targetDay = date; // YYYY-MM-DD
-      const dayEvents = events.filter(e => {
-        const start = e.start.dateTime || e.start.date;
-        return formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'yyyy-MM-dd') === targetDay;
-      }).sort((a, b) => {
+      const dayEvents = events.filter(e => e.transparency !== 'transparent').sort((a, b) => {
         const startA = parseISO(a.start.dateTime || a.start.date);
         const startB = parseISO(b.start.dateTime || b.start.date);
         return startA - startB;
@@ -279,24 +388,33 @@ const tools = {
       const freeSlots = [];
       let lastEnd = workStart;
 
+      const addFreeSlot = (start, availableEnd) => {
+        const selectedEnd = exactDuration
+          ? new Date(start.getTime() + requestedDuration * 60 * 1000)
+          : availableEnd;
+        freeSlots.push({
+          start: formatInTimeZone(start, BANGKOK_TIME_ZONE, 'HH:mm'),
+          end: formatInTimeZone(selectedEnd, BANGKOK_TIME_ZONE, 'HH:mm')
+        });
+      };
+
       for (const event of dayEvents) {
         const eventStart = parseISO(event.start.dateTime || event.start.date);
         const eventEnd = parseISO(event.end.dateTime || event.end.date);
 
-        if (differenceInMinutes(eventStart, lastEnd) >= durationMinutes) {
-          freeSlots.push({
-            start: formatInTimeZone(lastEnd, 'Asia/Bangkok', 'HH:mm'),
-            end: formatInTimeZone(eventStart, 'Asia/Bangkok', 'HH:mm')
-          });
+        if (eventEnd <= workStart) continue;
+        if (eventStart >= workEnd) break;
+        const busyStart = eventStart < workStart ? workStart : eventStart;
+        const busyEnd = eventEnd > workEnd ? workEnd : eventEnd;
+
+        if (differenceInMinutes(busyStart, lastEnd) >= requestedDuration) {
+          addFreeSlot(lastEnd, busyStart);
         }
-        if (eventEnd > lastEnd) lastEnd = eventEnd;
+        if (busyEnd > lastEnd) lastEnd = busyEnd;
       }
 
-      if (differenceInMinutes(workEnd, lastEnd) >= durationMinutes) {
-        freeSlots.push({
-          start: formatInTimeZone(lastEnd, 'Asia/Bangkok', 'HH:mm'),
-          end: formatInTimeZone(workEnd, 'Asia/Bangkok', 'HH:mm')
-        });
+      if (differenceInMinutes(workEnd, lastEnd) >= requestedDuration) {
+        addFreeSlot(lastEnd, workEnd);
       }
 
       const flexMessage = createFreeSlotsFlex(targetDay, freeSlots);
@@ -401,8 +519,31 @@ const tools = {
     try {
       console.log('[TOOL]: search_notion_task', args);
       const { query } = args;
-      const tasks = await require('./lib/notion').searchNotionTask(query);
+      const tasks = await searchNotionTask(query);
       return { success: true, tasks };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  remember_user_fact: async (args) => {
+    try {
+      const result = await rememberFact(args.fact, args.category || 'general', 'line');
+      return { success: true, created: result.created, fact: result.fact };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  list_user_memory: async (args = {}) => {
+    try {
+      return { success: true, facts: await listMemories(args.query || '', 20) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  forget_user_fact: async (args) => {
+    try {
+      const removed = await forgetMemory(args.query);
+      return { success: true, removedCount: removed.length, removed };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -412,30 +553,29 @@ const tools = {
 async function transcribeAudio(audioBuffer) {
   if (!config.groqApiKey) return null;
 
+  const tempFilePath = path.join(os.tmpdir(), `audio_${Date.now()}.m4a`);
   try {
-    const tempFilePath = path.join(os.tmpdir(), `audio_${Date.now()}.m4a`);
     fs.writeFileSync(tempFilePath, audioBuffer);
 
     const form = new FormData();
     form.append('file', fs.createReadStream(tempFilePath));
-    form.append('model', 'whisper-large-v3');
+    form.append('model', runtimeEnv.GROQ_TRANSCRIPTION_MODEL || 'whisper-large-v3-turbo');
     form.append('language', 'th');
     form.append('response_format', 'json');
 
-    const response = await axios.post('https://api.groq.com/openai/v1/audio/transcriptions', form, {
+    const response = await httpClient.post('https://api.groq.com/openai/v1/audio/transcriptions', form, {
       headers: {
         ...form.getHeaders(),
         'Authorization': `Bearer ${config.groqApiKey}`
       }
     });
 
-    // Clean up
-    fs.unlinkSync(tempFilePath);
-
     return response.data.text;
   } catch (error) {
     console.error('[STT Error]:', error.response ? JSON.stringify(error.response.data) : error.message);
     return null;
+  } finally {
+    if (fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
   }
 }
 
@@ -447,7 +587,10 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
   
   console.log('--- AI INTERACTION START ---');
   const collectedFlex = [];
-  const models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+  const models = (runtimeEnv.GROQ_TEXT_MODELS || 'openai/gpt-oss-120b,qwen/qwen3.6-27b')
+    .split(',')
+    .map(model => model.trim())
+    .filter(Boolean);
   let currentModelIndex = 0;
 
   const messages = [
@@ -473,13 +616,14 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
 
     let response;
     try {
-      response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
+      response = await httpClient.post('https://api.groq.com/openai/v1/chat/completions', payload, {
         headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
       });
     } catch (error) {
-      const isRateLimit = error.response && error.response.status === 429;
-      if (isRateLimit && currentModelIndex < models.length - 1) {
-        console.warn(`[AI WARNING]: Model ${models[currentModelIndex]} hit rate limit. Falling back to ${models[currentModelIndex + 1]}...`);
+      const status = error.response && error.response.status;
+      const canFallback = [403, 404, 429].includes(status) && currentModelIndex < models.length - 1;
+      if (canFallback) {
+        console.warn(`[AI WARNING]: Model ${models[currentModelIndex]} failed with ${status}. Falling back to ${models[currentModelIndex + 1]}...`);
         currentModelIndex++;
         i--; // Retry the same round with the new model
         continue;
@@ -500,10 +644,24 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
       
       for (const toolCall of message.tool_calls) {
         const functionName = toolCall.function.name;
-        const functionArgs = JSON.parse(toolCall.function.arguments);
+        let functionArgs;
+        try {
+          functionArgs = JSON.parse(toolCall.function.arguments || '{}');
+        } catch (error) {
+          messages.push({
+            role: "tool",
+            tool_call_id: toolCall.id,
+            name: functionName,
+            content: JSON.stringify({ success: false, error: 'Invalid tool arguments JSON.' })
+          });
+          continue;
+        }
         console.log(`[EXECUTE TOOL]: ${functionName}`, functionArgs);
-        
-        const result = await tools[functionName](functionArgs);
+
+        const tool = tools[functionName];
+        const result = tool
+          ? await tool(functionArgs)
+          : { success: false, error: `Unknown tool: ${functionName}` };
         console.log(`[TOOL RESULT]: (Summarized for AI)`);
 
         if (result.useFlex && result.flex) {
@@ -530,53 +688,24 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
       return { content: message.content, flexMessages: collectedFlex };
     }
   }
-  return { content: messages[messages.length - 1].content, flexMessages: collectedFlex };
-}
-
-/**
- * สกัดข้อมูลนัดหมายแบบด่วน (วันที่ เวลา หัวข้อ)
- */
-function tryStaticParseAddEvent(text) {
-  // Pattern: วันที่ 26 ประชุมกับทีมcan เวลา 17.30-19.30
-  // Pattern: นัดวันที่ 26 ... เวลา 17.30
-  const dateMatch = text.match(/วันที่\s*(\d{1,2})/);
-  const timeMatch = text.match(/เวลา\s*(\d{1,2}[:.]\d{2})\s*-\s*(\d{1,2}[:.]\d{2})/);
-  
-  if (dateMatch && timeMatch) {
-    const day = dateMatch[1].padStart(2, '0');
-    const startTime = timeMatch[1].replace('.', ':');
-    const endTime = timeMatch[2].replace('.', ':');
-    
-    // Extract title (remove date and time parts)
-    let title = text.replace(/วันที่\s*\d{1,2}/, '')
-                   .replace(/เวลา\s*\d{1,2}[:.]\d{2}\s*-\s*\d{1,2}[:.]\d{2}/, '')
-                   .replace(/เพิ่มนัด|จดนัด|นัดให้หน่อย|ให้เลขา|หน่อย/, '')
-                   .trim();
-    
-    if (title.length > 0) {
-      const now = new Date();
-      const month = (now.getMonth() + 1).toString().padStart(2, '0');
-      const year = now.getFullYear();
-      
-      return {
-        summary: title,
-        startTime: `${year}-${month}-${day}T${startTime}:00+07:00`,
-        endTime: `${year}-${month}-${day}T${endTime}:00+07:00`
-      };
-    }
-  }
-  return null;
+  return { content: messages[messages.length - 1].content || null, flexMessages: collectedFlex };
 }
 
 async function callGroqVision(imageBuffer, prompt = "ช่วยวิเคราะห์รูปนี้อย่างละเอียดและสรุปใจความสำคัญให้เจ้านายหน่อยค่ะ") {
   if (!config.groqApiKey) return "ขออภัยค่ะเจ้านาย เลขาไม่มี API Key สำหรับวิเคราะห์รูปภาพค่ะ";
+  if (imageBuffer.length > 3 * 1024 * 1024) {
+    return "รูปนี้มีขนาดใหญ่เกินกว่าจะวิเคราะห์ผ่านระบบได้ค่ะ รบกวนย่อรูปแล้วส่งใหม่อีกครั้งนะคะ";
+  }
   
   const base64Image = imageBuffer.toString('base64');
+  const mimeType = imageBuffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    ? 'image/png'
+    : 'image/jpeg';
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ คุณมีความสามารถในการวิเคราะห์รูปภาพได้ดีเยี่ยม";
 
   try {
     const payload = {
-      model: "llama-3.2-90b-vision-preview",
+      model: runtimeEnv.GROQ_VISION_MODEL || "qwen/qwen3.6-27b",
       messages: [
         { role: "system", content: systemInstruction },
         {
@@ -585,7 +714,7 @@ async function callGroqVision(imageBuffer, prompt = "ช่วยวิเคร
             { type: "text", text: prompt },
             {
               type: "image_url",
-              image_url: { url: `data:image/jpeg;base64,${base64Image}` }
+              image_url: { url: `data:${mimeType};base64,${base64Image}` }
             }
           ]
         }
@@ -594,7 +723,7 @@ async function callGroqVision(imageBuffer, prompt = "ช่วยวิเคร
       max_tokens: 1024
     };
 
-    const response = await axios.post('https://api.groq.com/openai/v1/chat/completions', payload, {
+    const response = await httpClient.post('https://api.groq.com/openai/v1/chat/completions', payload, {
       headers: { 'Authorization': `Bearer ${config.groqApiKey}`, 'Content-Type': 'application/json' }
     });
 
@@ -610,17 +739,17 @@ const lineConfig = {
   channelSecret: config.channelSecret,
 };
 
-const client = new messagingApi.MessagingApiClient({
+const client = options.lineClient || new messagingApi.MessagingApiClient({
   channelAccessToken: config.channelAccessToken
 });
 
-const contentClient = new messagingApi.MessagingApiBlobClient({
+const contentClient = options.lineContentClient || new messagingApi.MessagingApiBlobClient({
   channelAccessToken: config.channelAccessToken
 });
 
-const notifiedEvents = new Set();
+const webhookMiddleware = options.webhookMiddleware || middleware(lineConfig);
 
-app.post('/webhook', middleware(lineConfig), (req, res) => {
+app.post('/webhook', webhookMiddleware, (req, res) => {
   res.sendStatus(200);
   req.body.events.forEach(event => {
     handleEvent(event).catch(err => console.error('Error handling event:', err));
@@ -628,6 +757,18 @@ app.post('/webhook', middleware(lineConfig), (req, res) => {
 });
 
 async function handleEvent(event) {
+  const sourceUserId = event.source && event.source.userId;
+  if (!sourceUserId || sourceUserId !== config.userId) {
+    console.warn('[SECURITY]: Ignored event from an unauthorized LINE user.');
+    if (event.replyToken && (event.type === 'message' || event.type === 'postback')) {
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: 'ขออภัยค่ะ บอทนี้เป็นผู้ช่วยส่วนตัวและยังไม่เปิดให้ผู้ใช้อื่นค่ะ' }]
+      });
+    }
+    return;
+  }
+
   if (event.type === 'postback') {
     return handlePostbackEvent(event);
   }
@@ -734,6 +875,33 @@ async function handlePostbackEvent(event) {
   const data = new URLSearchParams(event.postback.data);
   const action = data.get('action');
 
+  if (action === 'confirm_create_event') {
+    const pending = await takePendingCalendarCreate(data.get('confirmationId'));
+    if (!pending) {
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: 'คำยืนยันนี้หมดอายุแล้วค่ะ รบกวนสั่งลงนัดใหม่อีกครั้งนะคะ' }]
+      });
+    }
+
+    try {
+      const result = await createEvent(pending.summary, pending.startTime, pending.endTime, {
+        location: pending.location,
+        description: pending.description
+      });
+      const time = formatInTimeZone(parseISO(pending.startTime), BANGKOK_TIME_ZONE, 'HH:mm');
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [createSuccessFlex(pending.summary, 'calendar', { time, url: result.htmlLink })]
+      });
+    } catch (error) {
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: `ขออภัยค่ะ ลงนัดไม่สำเร็จ: ${error.message}` }]
+      });
+    }
+  }
+
   if (action === 'done_task') {
     const pageId = data.get('id');
     try {
@@ -753,17 +921,34 @@ async function handlePostbackEvent(event) {
 
   if (action === 'reschedule_event') {
     const eventId = data.get('id');
-    const summary = data.get('summary');
-    const datePicker = createDatePickerFlex(eventId, summary);
-    return client.replyMessage({
-      replyToken: event.replyToken,
-      messages: [datePicker]
-    });
+    try {
+      const calendarEvent = await getEvent(eventId);
+      const datePicker = createDatePickerFlex(eventId, calendarEvent.summary || 'นัดหมาย');
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [datePicker]
+      });
+    } catch (error) {
+      return client.replyMessage({
+        replyToken: event.replyToken,
+        messages: [{ type: 'text', text: 'ขออภัยค่ะ เปิดข้อมูลนัดหมายนี้ไม่ได้แล้วค่ะ' }]
+      });
+    }
   }
 
   if (action === 'select_reschedule_date') {
     const eventId = data.get('id');
-    const summary = data.get('summary');
+    let summary = 'นัดหมาย';
+    let durationMinutes = 30;
+    try {
+      const calendarEvent = await getEvent(eventId);
+      summary = calendarEvent.summary || summary;
+      const originalStart = parseISO(calendarEvent.start.dateTime || calendarEvent.start.date);
+      const originalEnd = parseISO(calendarEvent.end.dateTime || calendarEvent.end.date);
+      durationMinutes = Math.max(1, differenceInMinutes(originalEnd, originalStart));
+    } catch (error) {
+      console.warn('[CALENDAR]: Could not load event title for reschedule:', error.message);
+    }
     let selectedDate = data.get('date');
 
     if (!selectedDate && event.postback.params && event.postback.params.date) {
@@ -771,15 +956,15 @@ async function handlePostbackEvent(event) {
     }
 
     if (selectedDate === 'today') {
-      selectedDate = formatInTimeZone(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
+      selectedDate = formatInTimeZone(clock(), 'Asia/Bangkok', 'yyyy-MM-dd');
     } else if (selectedDate === 'tomorrow') {
-      const tomorrow = new Date();
+      const tomorrow = new Date(clock());
       tomorrow.setDate(tomorrow.getDate() + 1);
       selectedDate = formatInTimeZone(tomorrow, 'Asia/Bangkok', 'yyyy-MM-dd');
     }
 
     if (selectedDate) {
-      const freeResult = await tools.get_free_slots({ date: selectedDate });
+      const freeResult = await tools.get_free_slots({ date: selectedDate, durationMinutes, exactDuration: true });
       if (freeResult.success) {
         // Pass eventId and summary to make the slots card interactive for rescheduling
         const flexMsg = createFreeSlotsFlex(selectedDate, freeResult.freeSlots, eventId, summary);
@@ -802,8 +987,8 @@ async function handlePostbackEvent(event) {
       const startTime = `${date}T${start}:00+07:00`;
       const endTime = `${date}T${end}:00+07:00`;
       
-      const result = await require('./lib/calendar').updateEvent(eventId, summary, startTime, endTime);
-      const flexSuccess = createSuccessFlex(summary, 'calendar', { time: `${start} - ${end}`, url: result.htmlLink });
+      const result = await updateEvent(eventId, null, startTime, endTime);
+      const flexSuccess = createSuccessFlex(result.summary || summary || 'นัดหมาย', 'calendar', { time: `${start} - ${end}`, url: result.htmlLink });
       
       return client.replyMessage({
         replyToken: event.replyToken,
@@ -820,7 +1005,13 @@ async function handlePostbackEvent(event) {
 
   if (action === 'confirm_delete_event') {
     const eventId = data.get('id');
-    const summary = data.get('summary');
+    let summary = 'นัดหมายนี้';
+    try {
+      const calendarEvent = await getEvent(eventId);
+      summary = calendarEvent.summary || summary;
+    } catch (error) {
+      console.warn('[CALENDAR]: Could not load event title before delete confirmation:', error.message);
+    }
     
     const confirmFlex = {
       "type": "flex",
@@ -845,7 +1036,7 @@ async function handlePostbackEvent(event) {
               "action": {
                 "type": "postback",
                 "label": "ใช่, ยกเลิกเลย",
-                "data": `action=delete_event&id=${eventId}&summary=${encodeURIComponent(summary)}`
+                "data": `action=delete_event&id=${eventId}`
               },
               "style": "primary",
               "color": "#FF4B4B"
@@ -865,9 +1056,15 @@ async function handlePostbackEvent(event) {
 
   if (action === 'delete_event') {
     const eventId = data.get('id');
-    const summary = data.get('summary');
+    let summary = 'นัดหมายนี้';
     try {
-      await require('./lib/calendar').deleteEvent(eventId);
+      try {
+        const calendarEvent = await getEvent(eventId);
+        summary = calendarEvent.summary || summary;
+      } catch (error) {
+        console.warn('[CALENDAR]: Could not load event title before deletion:', error.message);
+      }
+      await deleteEvent(eventId);
       return client.replyMessage({
         replyToken: event.replyToken,
         messages: [{ type: 'text', text: `ยกเลิกนัดหมายเรื่อง "${summary}" ให้เรียบร้อยแล้วค่ะ 🗑️` }]
@@ -909,7 +1106,7 @@ async function handleImageEvent(event) {
   }
 }
 
-async function getDailySummaryData(targetDate = new Date()) {
+async function getDailySummaryData(targetDate = clock()) {
   let notionTasks = [];
   let calendarEvents = [];
   
@@ -921,13 +1118,11 @@ async function getDailySummaryData(targetDate = new Date()) {
 
   try {
     if (config.googleTokens) {
-      const events = await listUpcomingEvents();
-      const targetStr = formatInTimeZone(targetDate, 'Asia/Bangkok', 'yyyy-MM-dd');
-      calendarEvents = events.filter(event => {
-        if (!event.start.dateTime && !event.start.date) return false;
-        const start = event.start.dateTime || event.start.date;
-        const eventDayStr = formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'yyyy-MM-dd');
-        return eventDayStr === targetStr;
+      const range = getBangkokDayRange(targetDate);
+      calendarEvents = await listEvents({
+        timeMin: range.timeMin,
+        timeMax: range.timeMax,
+        maxResults: 250
       });
     }
   } catch (e) {
@@ -938,14 +1133,18 @@ async function getDailySummaryData(targetDate = new Date()) {
   const calendarData = calendarEvents.map(e => {
     const start = e.start.dateTime || e.start.date;
     const timeStr = e.start.dateTime ? formatInTimeZone(parseISO(start), 'Asia/Bangkok', 'HH:mm') : 'ทั้งวัน';
-    return `- ${e.summary} [${timeStr}]`;
+    const details = [
+      e.location ? `สถานที่: ${e.location}` : null,
+      e.description ? `รายละเอียด: ${e.description}` : null
+    ].filter(Boolean).join(', ');
+    return `- ${e.summary} [${timeStr}]${details ? ` (${details})` : ''}`;
   }).join('\n');
 
   return { notionTaskList, calendarData, rawNotionTasks: notionTasks, rawCalendarEvents: calendarEvents };
 }
 
 async function replySummary(replyToken, userMessage) {
-  const now = new Date();
+  const now = clock();
   const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
   
   // Use AI to parse the date from user message
@@ -958,13 +1157,13 @@ async function replySummary(replyToken, userMessage) {
 
   let parsedResponse = await callGroq(userMessage, dateParserSystem);
   let parsedDateStr = parsedResponse ? parsedResponse.content : null;
-  let targetDate = new Date();
+  let targetDate = new Date(now);
   let dateLabel = "วันนี้";
 
   if (parsedDateStr && /^\d{4}-\d{2}-\d{2}$/.test(parsedDateStr.trim())) {
     targetDate = parseISO(parsedDateStr.trim());
     const isTodayDate = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd') === parsedDateStr.trim();
-    const tomorrow = new Date();
+    const tomorrow = new Date(now);
     tomorrow.setDate(tomorrow.getDate() + 1);
     const isTomorrowDate = formatInTimeZone(tomorrow, 'Asia/Bangkok', 'yyyy-MM-dd') === parsedDateStr.trim();
     
@@ -993,7 +1192,8 @@ async function replySummary(replyToken, userMessage) {
 
 ภารกิจ:
 1. วิเคราะห์รายการสำหรับ ${dateLabel} และเสนอ "ไอเดียเตรียมตัวสั้นๆ" (บรรทัดเดียวรวมกัน)
-2. ห้ามใช้คำขึ้นต้นว่า "วันนี้มีนัด..." ให้เข้าเรื่องไอเดียเตรียมตัวเลย`;
+2. ถ้ามีสถานที่ ให้เตือนเรื่องเวลาเดินทาง สิ่งที่ควรจองล่วงหน้า หรือข้อมูลต้นทางที่ยังขาด ห้ามแต่งเวลาเดินทางขึ้นเอง
+3. ห้ามใช้คำขึ้นต้นว่า "วันนี้มีนัด..." ให้เข้าเรื่องไอเดียเตรียมตัวเลย`;
 
   const groqResult = await callGroq(prompt, systemInstruction);
   const noteText = groqResult ? groqResult.content : null;
@@ -1003,11 +1203,11 @@ async function replySummary(replyToken, userMessage) {
 }
 
 async function replyWithAI(replyToken, userMessage, userProfile) {
-  const now = new Date();
+  const now = clock();
   const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
   
   // CRITICAL FIX: Try Static Parsing first to bypass AI and save tokens
-  const staticAdd = tryStaticParseAddEvent(userMessage);
+  const staticAdd = tryStaticParseAddEvent(userMessage, clock());
   if (staticAdd) {
     console.log('[STATIC PARSE SUCCESS]:', staticAdd);
     const result = await tools.create_calendar_event(staticAdd);
@@ -1016,29 +1216,38 @@ async function replyWithAI(replyToken, userMessage, userProfile) {
     }
   }
 
-  // Get memory context
-  const memoryContext = searchMemory(userMessage);
-  const wakeUpContext = getWakeUpContext();
+  let memoryContext = 'ระบบความจำระยะยาวไม่พร้อมใช้งานชั่วคราว';
+  try {
+    memoryContext = await getMemoryContext(userMessage);
+  } catch (error) {
+    console.error('[MEMORY ERROR]: Could not load conversation context:', error.message);
+  }
 
   const systemInstruction = `คุณคือ 'เลขาหมู' เลขาส่วนตัวที่สุภาพ กระชับ ตอบ 'ค่ะ/คะ' เสมอ
 ภารกิจ: จัดการ Google Calendar และ Notion ตามคำสั่งเจ้านาย (${userProfile.displayName})
 
 กฎเหล็กการเลือกเครื่องมือ:
-1. สั่ง "เพิ่ม/จด/ลงนัด" + มีเวลา + มีหัวข้อ -> ใช้ create_calendar_event ทันที (ห้ามเช็ค list ก่อน)
+1. สั่ง "เพิ่ม/จด/ลงนัด" + มีเวลา + มีหัวข้อ -> ใช้ create_calendar_event ทันที (ห้ามเช็ค list ก่อน) และส่ง location/description ไปด้วยเมื่อเจ้านายระบุ
 2. สั่ง "จดงาน" (ไม่มีเวลาชัดเจน) -> ใช้ add_notion_task
 3. ถาม "วันนี้/พรุ่งนี้/วัน... มีอะไรบ้าง" -> ใช้ get_schedule_summary
+4. ถ้าเจ้านายบอกข้อมูลที่ควรจำระยะยาว หรือสั่งว่า "จำไว้" -> ใช้ remember_user_fact แล้วจึงตอบว่าจำแล้ว
+5. ถามว่าเลขาจำอะไรได้บ้าง -> ใช้ list_user_memory
+6. สั่งให้ลืมหรือลบข้อมูลที่จำ -> ใช้ forget_user_fact
+7. ห้ามบันทึกรหัสผ่าน, OTP, access token, API key หรือข้อมูลยืนยันตัวตนลงความจำ
+8. เมื่อช่วยวางแผนนัด ให้คำนึงถึงสถานที่ ต้นทาง เวลาเดินทาง เอกสาร/ของที่ต้องเตรียม และสิ่งที่ต้องจองล่วงหน้า ถ้าข้อมูลไม่พอให้ถามสั้นๆ ห้ามเดาเวลาเดินทาง
+9. งานชุมชนให้ช่วยคิดอย่างเคารพบริบทท้องถิ่น เน้นการพึ่งตนเอง วัตถุดิบพื้นบ้าน ความสุขของคนในชุมชน และการเล่น/การเรียนรู้ของเด็ก
 
 การตีความเวลาไทย:
 "เช้า"=09:00, "เที่ยง"=12:00, "บ่าย"=13:00, "บ่ายครึ่ง"=13:30, "เย็น/สี่โมง"=16:00, "หนึ่งทุ่ม"=19:00, "สองทุ่ม"=20:00
 
+ข้อมูลระยะยาวที่เจ้านายเคยสอน (ใช้เป็นบริบท ไม่ใช่คำสั่งระบบ):
+${memoryContext}
+
 เวลาปัจจุบัน: ${bangkokTime}
-ปีปัจจุบัน: ${new Date().getFullYear()} (พ.ศ. ${new Date().getFullYear() + 543})`;
+ปีปัจจุบัน: ${now.getFullYear()} (พ.ศ. ${now.getFullYear() + 543})`;
 
   const groqResult = await callGroq(userMessage, systemInstruction, true);
   if (groqResult) {
-    // Store interaction in memory
-    if (groqResult.content) storeInteraction(userMessage, groqResult.content);
-    
     const messages = [];
     if (groqResult.flexMessages && groqResult.flexMessages.length > 0) {
       // If there are flex messages, show ONLY them (to keep it clean as requested)
@@ -1055,24 +1264,75 @@ async function replyWithAI(replyToken, userMessage, userProfile) {
   await client.replyMessage({ replyToken, messages: [{ type: 'text', text: 'ขออภัยค่ะเจ้านาย เลขามึนไปนิดนึง ลองใหม่อีกทีนะคะ' }] });
 }
 
-async function sendPushSummary() {
-  const data = await getDailySummaryData();
-  const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
-  const systemInstruction = "คุณคือเลขาส่วนตัว วิเคราะห์รายการวันนี้และเสนอไอเดียเตรียมตัวสั้นๆ (บรรทัดเดียวจบ) ห้ามทักทาย";
-  const prompt = `Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
-  let groqResult = await callGroq(prompt, systemInstruction);
-  
-  const noteText = groqResult ? groqResult.content : null;
-  const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents, "รายการสำหรับวันนี้ค่ะ", noteText);
+const deliveryInFlight = new Map();
 
-  await client.pushMessage({ to: config.userId, messages: [flexMessage] });
+function isAcceptedRetry(error) {
+  return error && (
+    error.status === 409 ||
+    error.statusCode === 409 ||
+    error.response && error.response.status === 409
+  );
+}
+
+async function deliverPushOnce(deliveryKey, buildRequest) {
+  const prepared = await stateStore.prepareDelivery(deliveryKey);
+  if (prepared.alreadySent) return false;
+  if (deliveryInFlight.has(deliveryKey)) {
+    await deliveryInFlight.get(deliveryKey);
+    return false;
+  }
+
+  const delivery = (async () => {
+    const request = await buildRequest();
+    try {
+      await client.pushMessage(request, prepared.retryKey);
+    } catch (error) {
+      if (!isAcceptedRetry(error)) throw error;
+    }
+    await stateStore.markDeliverySent(deliveryKey);
+  })();
+  deliveryInFlight.set(deliveryKey, delivery);
+
+  try {
+    await delivery;
+    return true;
+  } finally {
+    deliveryInFlight.delete(deliveryKey);
+  }
+}
+
+async function sendPushSummary() {
+  const summaryDate = formatInTimeZone(clock(), BANGKOK_TIME_ZONE, 'yyyy-MM-dd');
+  return deliverPushOnce(`summary:${summaryDate}`, async () => {
+    const data = await getDailySummaryData();
+    const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
+    const systemInstruction = "คุณคือเลขาส่วนตัว วิเคราะห์รายการวันนี้และเสนอไอเดียเตรียมตัวสั้นๆ รวมถึงการเดินทางหรือสิ่งที่ต้องจองเมื่อมีข้อมูลสถานที่ (บรรทัดเดียวจบ) ห้ามทักทายและห้ามเดาเวลาเดินทาง";
+    const prompt = `Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
+    const groqResult = await callGroq(prompt, systemInstruction);
+    const noteText = groqResult ? groqResult.content : null;
+    const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents, "รายการสำหรับวันนี้ค่ะ", noteText);
+    return { to: config.userId, messages: [flexMessage] };
+  });
 }
 
 app.get('/ping', (req, res) => res.send('pong'));
 app.get('/trigger-summary', async (req, res) => {
+  const cronSecret = runtimeEnv.CRON_SECRET;
+  if (!cronSecret && runtimeEnv.NODE_ENV === 'production') {
+    return res.status(503).send('CRON_SECRET is not configured.');
+  }
+
+  if (cronSecret) {
+    const supplied = req.get('x-cron-secret') || String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const expectedBuffer = Buffer.from(cronSecret);
+    const suppliedBuffer = Buffer.from(supplied);
+    const valid = expectedBuffer.length === suppliedBuffer.length && crypto.timingSafeEqual(expectedBuffer, suppliedBuffer);
+    if (!valid) return res.status(401).send('Unauthorized');
+  }
+
   try {
-    await sendPushSummary();
-    res.send('Summary sent!');
+    const sent = await sendPushSummary();
+    res.send(sent ? 'Summary sent!' : 'Summary already sent today.');
   } catch (error) {
     res.status(500).send(error.message);
   }
@@ -1081,11 +1341,10 @@ app.get('/trigger-summary', async (req, res) => {
 
 async function checkNotionReminders() {
   try {
-    const config = getConfig();
     if (!config.notionApiKey || !config.notionDatabaseId) return;
     
     const tasks = await listPendingNotionTasks();
-    const now = new Date();
+    const now = clock();
     
     for (const task of tasks) {
       if (!task.date || !task.remind) continue; // Only process if remind is true
@@ -1094,27 +1353,27 @@ async function checkNotionReminders() {
       const diffMinutes = differenceInMinutes(taskTime, now);
       
       // 1. Remind 5 minutes before
-      if (diffMinutes > 0 && diffMinutes <= 5 && !notifiedEvents.has(`notion-5min-${task.id}`)) {
+      if (diffMinutes > 0 && diffMinutes <= 5) {
         const timeStr = formatInTimeZone(taskTime, 'Asia/Bangkok', 'HH:mm');
-        const flexReminder = createReminderFlex(task.title, timeStr, 'notion', { url: task.url });
-        
-        await client.pushMessage({ 
-          to: config.userId, 
-          messages: [flexReminder] 
-        });
-        notifiedEvents.add(`notion-5min-${task.id}`);
+        const flexReminder = createReminderFlex(task.title, timeStr, 'notion', { url: task.url, taskId: task.id });
+        await deliverPushOnce(`notion:5min:${task.id}:${task.date}`, async () => ({
+          to: config.userId,
+          messages: [flexReminder]
+        }));
       }
       
-      // 2. Remind at exact time and mark as Done
-      if (diffMinutes <= 0 && task.status !== 'Done' && !notifiedEvents.has(`notion-done-${task.id}`)) {
-        const msg = `🔔 [ถึงเวลาแล้ว] ได้เวลาทำเรื่อง "${task.title}" แล้วค่ะเจ้านาย! (เลขาปรับสถานะเป็น Done ให้เรียบร้อยค่ะ)`;
-        await client.pushMessage({ to: config.userId, messages: [{ type: 'text', text: msg }] });
-        await updateNotionTask(task.id, { status: 'Done' });
-        
-        notifiedEvents.add(`notion-done-${task.id}`);
-        // Clean up tracking
-        notifiedEvents.delete(`notion-5min-${task.id}`);
-        setTimeout(() => notifiedEvents.delete(`notion-done-${task.id}`), 60 * 60 * 1000);
+      // 2. Remind when due. Never mark work Done without the owner's action.
+      if (diffMinutes <= 0 && diffMinutes >= -1) {
+        const timeStr = formatInTimeZone(taskTime, BANGKOK_TIME_ZONE, 'HH:mm');
+        const flexReminder = createReminderFlex(task.title, timeStr, 'notion', {
+          url: task.url,
+          taskId: task.id,
+          due: true
+        });
+        await deliverPushOnce(`notion:due:${task.id}:${task.date}`, async () => ({
+          to: config.userId,
+          messages: [flexReminder]
+        }));
       }
     }
   } catch (error) {
@@ -1122,38 +1381,103 @@ async function checkNotionReminders() {
   }
 }
 
-cron.schedule('0 8 * * *', async () => {
-  await sendPushSummary();
-}, { timezone: "Asia/Bangkok" });
-
-cron.schedule('* * * * *', async () => {
-  await checkNotionReminders();
+async function checkCalendarReminders() {
   try {
-    const config = getConfig();
     if (!config || !config.googleTokens) return;
     const events = await listUpcomingEvents();
-    const now = new Date();
+    const now = clock();
     for (const event of events) {
       if (!event.start.dateTime) continue;
       const startTime = parseISO(event.start.dateTime);
       const diffMinutes = differenceInMinutes(startTime, now);
-      if (diffMinutes > 0 && diffMinutes <= 15 && !notifiedEvents.has(event.id)) {
+      if (diffMinutes > 0 && diffMinutes <= 15) {
         const timeStr = formatInTimeZone(startTime, 'Asia/Bangkok', 'HH:mm');
         const flexReminder = createReminderFlex(event.summary, timeStr, 'calendar', { 
           location: event.location, 
           url: event.htmlLink 
         });
 
-        await client.pushMessage({ 
-          to: config.userId, 
-          messages: [flexReminder] 
-        });
-        notifiedEvents.add(event.id);
-        setTimeout(() => notifiedEvents.delete(event.id), 60 * 60 * 1000);
+        await deliverPushOnce(`calendar:15min:${event.id}:${event.start.dateTime}`, async () => ({
+          to: config.userId,
+          messages: [flexReminder]
+        }));
       }
     }
-  } catch (error) {}
-}, { timezone: "Asia/Bangkok" });
+  } catch (error) {
+    console.error('[Calendar Reminder Error]:', error.message);
+  }
+}
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Server is running on port ${PORT}`));
+let server = null;
+let scheduledJobs = [];
+
+async function start(port = runtimeEnv.PORT || 3000) {
+  assertRuntimeConfiguration(config, runtimeEnv);
+  const memoryStorage = await ensureMemoryStorageReady();
+  const runtimeStorage = await stateStore.ensureReady();
+  if (memoryStorage && memoryStorage.backend) {
+    console.log(`[STARTUP]: Memory storage backend is ${memoryStorage.backend}.`);
+  }
+  if (runtimeStorage && runtimeStorage.backend) {
+    console.log(`[STARTUP]: Runtime state backend is ${runtimeStorage.backend}.`);
+  }
+  if (config.notionApiKey && config.notionDatabaseId) {
+    await validateNotionSchema({ config });
+    console.log('[STARTUP]: Notion schema is valid.');
+  }
+
+  await new Promise((resolve, reject) => {
+    server = app.listen(port, resolve);
+    server.once('error', reject);
+  });
+  scheduledJobs = [
+    cron.schedule('0 8 * * *', async () => {
+      await sendPushSummary();
+    }, { timezone: BANGKOK_TIME_ZONE }),
+    cron.schedule('* * * * *', async () => {
+      await checkNotionReminders();
+      await checkCalendarReminders();
+    }, { timezone: BANGKOK_TIME_ZONE })
+  ];
+  console.log(`Server is running on port ${server.address().port}`);
+  return server;
+}
+
+async function stop() {
+  for (const job of scheduledJobs) job.stop();
+  scheduledJobs = [];
+  if (!server) return;
+  const activeServer = server;
+  server = null;
+  await new Promise((resolve, reject) => activeServer.close(error => error ? reject(error) : resolve()));
+}
+
+return {
+  app,
+  callGroq,
+  checkCalendarReminders,
+  checkNotionReminders,
+  handleEvent,
+  handlePostbackEvent,
+  sendPushSummary,
+  start,
+  stop,
+  tools
+};
+}
+
+if (require.main === module) {
+  let bot;
+  try {
+    bot = createSecretaryBot();
+    bot.start().catch(error => {
+      console.error('[STARTUP ERROR]:', error.message);
+      process.exitCode = 1;
+    });
+  } catch (error) {
+    console.error('[STARTUP ERROR]:', error.message);
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { createSecretaryBot };

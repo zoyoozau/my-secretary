@@ -1,0 +1,272 @@
+# Secretary Bot — Project Handoff
+
+อัปเดตล่าสุด: 30 มิถุนายน 2026
+Git root: `/Users/zoyoozau/Documents/web/test/secretary-bot`
+Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `1e76744`
+สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว เจ้าของอนุญาต commit/push/deploy; เหลือตรวจ deploy logs และ smoke test
+
+## 1. เป้าหมายของผลิตภัณฑ์
+
+โปรเจกต์นี้คือ “เลขาหมู” ผู้ช่วยส่วนตัวที่คุยผ่าน LINE แบบเดิม เป้าหมายไม่ใช่แค่รับคำสั่ง แต่ต้องช่วยให้ชีวิตและงานเบาลงด้วยการ:
+
+- มองงานและนัดที่กำลังมา แล้วช่วยวางแผนล่วงหน้า
+- คิดเรื่องการเดินทาง เวลาเผื่อ สิ่งที่ต้องเตรียม และสิ่งที่ควรจอง
+- ลงนัด เตือนความจำ จัดงาน และช่วยคิดงาน
+- เรียนรู้จากสิ่งที่เจ้านายสอนระหว่างคุย เช่น คนสำคัญ รูปแบบการทำงาน ความชอบ และบริบทของแต่ละโครงการ
+- ช่วยงานชุมชนเป็นพิเศษ ทั้งการของบประมาณ การพึ่งตนเอง อาหารจากวัตถุดิบพื้นบ้าน ความสุขของคนในชุมชน และกิจกรรม/การเล่นของเด็ก
+
+หลักสำคัญ: AI ต้องแยก “ข้อมูลที่รู้จริง” ออกจาก “สิ่งที่คาดเดา” โดยเฉพาะเวลาเดินทาง ค่าใช้จ่าย และข้อกำหนดการยื่นงบ
+
+## 2. สิ่งที่ระบบทำได้ในปัจจุบัน
+
+### LINE
+
+- รับ text, audio, image และ postback จาก Flex Message
+- จำกัดคำสั่งที่เปลี่ยนข้อมูลไว้เฉพาะ `LINE_USER_ID` ของเจ้าของบอท
+- ตอบเป็น persona เลขาผู้หญิง สุภาพ กระชับ ใช้ `ค่ะ/คะ`
+- มี Flex Message สำหรับสรุปงาน นัดหมาย การเตือน นัดซ้อน เวลาว่าง และผลการบันทึก
+
+### Google Calendar
+
+- ดูรายการนัดในช่วงที่กำหนด
+- เพิ่มนัด พร้อม `location` และ `description`
+- ตรวจนัดซ้อน และให้กดยืนยันก่อนสร้างนัดที่ซ้อน
+- หาเวลาว่างช่วง 08:00–18:00
+- เลื่อนและลบนัดผ่านปุ่ม โดยรักษาระยะเวลานัดเดิมและไม่ทำชื่อ สถานที่ รายละเอียด หรือผู้เข้าร่วมเดิมหาย
+- เตือนก่อนนัด 15 นาที
+- รองรับ calendar ที่เลือกผ่าน `SELECTED_CALENDAR_ID`
+
+### Notion
+
+- เพิ่ม ค้นหา แก้ไข ลบ และปิดงาน
+- แสดงงานค้างในสรุปประจำวัน
+- เตือนก่อนเวลางาน 5 นาทีและเมื่อถึงเวลา
+- จะไม่ปิดงานเป็น Done อัตโนมัติอีกต่อไป เจ้าของต้องกด `เสร็จแล้ว`
+
+### AI / สื่อ
+
+- Groq chat completion พร้อม local tool calling
+- ลำดับโมเดล text ปรับผ่าน `GROQ_TEXT_MODELS`
+- เสียงใช้ Whisper และรูปใช้ multimodal model ที่ตั้งผ่าน environment
+- parser แบบไม่ใช้ AI รองรับคำสั่งเพิ่มนัดรูปแบบ `วันที่ ... เวลา HH.MM-HH.MM` แต่จะทำงานเฉพาะประโยคที่มีเจตนา “เพิ่ม/จด/ลงนัด” ชัดเจน
+
+### หน่วยความจำที่สอนได้
+
+- ใช้ `lib/memory.js` เก็บ “ข้อเท็จจริงที่คัดแล้ว” ผ่าน storage abstraction
+- AI มีเครื่องมือ `remember_user_fact`, `list_user_memory`, `forget_user_fact`
+- รองรับประโยคแนว “จำไว้ว่าคุณเอชอบสรุปสั้นๆ”, “จำอะไรเกี่ยวกับโครงการนี้ได้บ้าง”, “ลืมเรื่อง...”
+- ปฏิเสธการเก็บ API key, token, password และ OTP
+- local development ใช้ `data/memory.json` ซึ่งถูก ignore จาก Git
+- Render Free ใช้ Upstash Redis เมื่อมี `UPSTASH_REDIS_REST_URL` และ `UPSTASH_REDIS_REST_TOKEN`; ไม่ต้องใช้ disk path
+- หากไม่มี Upstash ระบบยังรองรับ `MEMORY_FILE_PATH` และ `RUNTIME_STATE_FILE_PATH` สำหรับ host ที่มี persistent disk
+
+GitNexus และ MemPalace ถูกถอดออกทั้งหมดแล้ว ไม่มี CLI, config หรือไฟล์ entity เหลือในโปรเจกต์ และห้ามเพิ่มกลับมา
+
+## 3. ภาพรวมสถาปัตยกรรม
+
+```mermaid
+flowchart LR
+    U["เจ้าของผ่าน LINE"] --> W["Express /webhook"]
+    W --> R["Intent routing + Groq tools"]
+    R --> C["Google Calendar"]
+    R --> N["Notion Tasks"]
+    R --> M["Memory: Upstash production / JSON local"]
+    R --> D["Runtime state: Upstash production / JSON local"]
+    C --> F["LINE Flex / reply / push"]
+    N --> F
+    M --> R
+    G["GitHub Actions / node-cron"] --> S["Summary + reminders"]
+    S --> C
+    S --> N
+    S --> F
+```
+
+เส้นทางหลักอยู่ใน `server.js` ซึ่งยังเป็น monolith ขนาดใหญ่ แต่สร้างผ่าน `createSecretaryBot()` และ inject services ได้แล้ว จึงทดสอบ flow โดยไม่เปิด cron หรือเรียก API จริงได้ ควรค่อยแยก routes/services ในรอบ refactor ถัดไปโดยใช้ integration tests ปัจจุบันคุม regression
+
+## 4. แผนที่ไฟล์
+
+| ไฟล์ | หน้าที่ |
+|---|---|
+| `server.js` | Factory ของ Express webhook, Groq tools, intent routing, cron, summary และ reminders |
+| `index.js` | CLI ชื่อ `moo` สำหรับ config, Google OAuth และ Rich Menu |
+| `lib/calendar.js` | Google OAuth และ Calendar CRUD/query |
+| `lib/notion.js` | Notion task CRUD/search และ startup schema validation |
+| `lib/memory.js` | หน่วยความจำที่ผู้ใช้สอนและลบได้ รองรับ Upstash/JSON |
+| `lib/runtime-config.js` | fail-fast validation ของ production environment |
+| `lib/runtime-state.js` | state ถาวรของ confirmation และ delivery idempotency รองรับ Upstash/JSON |
+| `lib/intent.js` | static parser สำหรับคำสั่งเพิ่มนัดที่ชัดเจน |
+| `lib/flex.js` | ตัวสร้าง LINE Flex Messages |
+| `lib/line.js` | LINE push และ Rich Menu setup/delete |
+| `lib/config.js` | รวม environment กับ `~/.secretary_config.json` โดย environment มีสิทธิ์สูงกว่า |
+| `.github/workflows/daily_notify.yml` | เรียกสรุป 08:00 พร้อม `CRON_SECRET` |
+| `.github/workflows/keep_alive.yml` | ping server ทุก 10 นาที |
+| `test/*.test.js` | unit/integration tests โดย mock LINE, Google, Notion และ Groq |
+| `.env.example` | รายการ environment variables โดยไม่มี secret |
+
+## 5. Environment และระบบภายนอก
+
+อย่าแสดงหรือ commit ค่าจาก `.env` หรือ `~/.secretary_config.json`
+
+| ตัวแปร | จำเป็น | ใช้ทำอะไร |
+|---|---:|---|
+| `LINE_CHANNEL_ACCESS_TOKEN` | ใช่ | LINE reply/push |
+| `LINE_CHANNEL_SECRET` | ใช่ | ตรวจลายเซ็น webhook |
+| `LINE_USER_ID` | ใช่ | เจ้าของที่อนุญาตให้สั่งงานและรับ push |
+| `GROQ_API_KEY` | ใช่สำหรับ AI | chat, voice, image |
+| `GROQ_TEXT_MODELS` | แนะนำ | fallback list คั่นด้วย comma |
+| `GROQ_VISION_MODEL` | แนะนำ | โมเดลวิเคราะห์รูป |
+| `GROQ_TRANSCRIPTION_MODEL` | แนะนำ | โมเดลถอดเสียง |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_TOKENS` | ใช้ Calendar | OAuth credentials/tokens |
+| `SELECTED_CALENDAR_ID` | แนะนำ | calendar เป้าหมาย; default `primary` |
+| `NOTION_API_KEY`, `NOTION_DATABASE_ID` | ใช้ Notion | task database |
+| `CRON_SECRET` | ใช่บน production | ป้องกัน `/trigger-summary`; ต้องตั้งค่าเดียวกันใน GitHub Actions secret |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | แนะนำบน Render Free | เก็บ memory, confirmation และ delivery state แบบถาวร; ต้องตั้งทั้งคู่และใช้ standard write token |
+| `MEMORY_FILE_PATH` | file backend เท่านั้น | path บน persistent disk; ไม่ต้องตั้งเมื่อใช้ Upstash |
+| `RUNTIME_STATE_FILE_PATH` | file backend เท่านั้น | path ของ durable state; ไม่ต้องตั้งเมื่อใช้ Upstash |
+| `NODE_ENV=production` | production | บังคับให้ summary endpoint ต้องมี secret |
+
+`GEMINI_API_KEY` ที่อาจยังอยู่ใน `.env` เป็นค่า legacy และโค้ด runtime ปัจจุบันไม่ได้ใช้
+
+### Notion database schema ที่โค้ดคาดหวัง
+
+| Property | Type | จำเป็นต่อ flow |
+|---|---|---:|
+| `Task` | Title | ใช่ |
+| `Status` | Select: `To Do`, `In Progress`, `Done` | ใช่ |
+| `Priority` | Select: `Low`, `Medium`, `High` | ใช่ |
+| `Description` | Rich text | ใช่ในโค้ดปัจจุบัน |
+| `Author` | Rich text | ใช่ตอนสร้างงาน |
+| `Created At` | Date | ใช่ตอนสร้างงาน |
+| `Date` | Date | ใช้กำหนดเวลาเตือน |
+| `Remind` | Checkbox | ใช้เปิด reminder |
+
+หาก schema หรือ select options ไม่ตรง startup จะหยุดพร้อมแจกแจง property/type/option ที่ต้องแก้ โดยไม่แสดง credentials
+
+## 6. การแก้ไขสำคัญในรอบนี้
+
+- ถอด GitNexus/MemPalace และเปลี่ยนเป็น teachable JSON memory ที่ใช้งานกับ AI จริง
+- แก้ memory เดิมที่อ่าน context แล้วไม่ได้ส่งเข้า system prompt
+- เพิ่ม owner-only authorization สำหรับ LINE events
+- ป้องกัน `/trigger-summary` ด้วย `CRON_SECRET`; production จะไม่ start หากยังไม่ตั้ง secret
+- query Calendar ตามช่วงวันที่จริง แทนการอ่านเพียง 20 นัดแรกจากปัจจุบัน
+- แก้การเลื่อนนัดให้ใช้ patch และดึงชื่อจริงจาก Calendar จึงไม่ตัดชื่อเหลือ 10 ตัวอักษรหรือทำ metadata อื่นหาย
+- ทำ confirmation ของนัดซ้อนให้กดแล้วสร้างนัดเดิมได้จริง
+- รองรับ location/description ตอนสร้างนัด เพื่อใช้ต่อยอดการวางแผนเดินทาง
+- หยุด auto-Done งาน Notion และเพิ่มปุ่ม Done ใน reminder
+- ป้องกัน static parser สร้างนัดจากประโยคคำถาม และเลื่อนวันที่ที่ผ่านแล้วไปเดือนถัดไป
+- เปลี่ยน Groq vision model เก่าที่เลิกให้บริการ และทำโมเดลทั้งหมด configurable
+- ปิดการรั่วของ secret ใน `check-google.js`
+- ทำ `force-refresh.js` ให้ตรวจ Calendar แบบ read-only ไม่สร้างนัดทดสอบโดยไม่จำเป็น
+- แก้ Rich Menu cleanup และใช้ API ยกเลิก default menu ที่ถูกต้อง
+- อัปเดต dependencies จน `npm audit --omit=dev` เหลือ 0 vulnerabilities ณ วันที่ในเอกสาร
+- เพิ่ม startup validation สำหรับ Notion schema, production config, memory file และ runtime state
+- ย้าย pending conflict confirmation, daily summary และ reminder dedupe จาก RAM ไป durable backend
+- เพิ่ม Upstash Redis backend สำหรับ Render Free; confirmation ใช้ key ที่มี TTL และ consume แบบ atomic ส่วน local development ยังใช้ atomic JSON
+- ใช้ LINE retry key แบบ deterministic ป้องกัน push ซ้ำแม้ process หยุดหลัง LINE รับข้อความแต่ก่อนบันทึกสถานะ
+- ทำ `server.js` เป็น factory ที่ inject LINE, Google, Notion และ Groq mocks ได้
+- เพิ่ม static check และ tests 30 รายการ รวม Upstash persistence/fallback, owner check, cron auth, integration flow เพิ่มนัด นัดซ้อน เลื่อนนัด Groq→Notion summary/reminder restart และ startup
+
+## 7. สิ่งที่ยังไม่สมบูรณ์และ roadmap
+
+### P0 — ทำให้ production เชื่อถือได้
+
+ฝั่งโค้ดเสร็จแล้ว:
+
+1. ตรวจ Notion schema ตอน startup พร้อมข้อความบอก property/type/select option ที่ขาด
+2. มี integration tests โดย mock LINE, Google Calendar, Notion และ Groq
+3. daily summary, reminders และ pending conflict confirmation ใช้ durable state; LINE push ใช้ retry key
+4. production fail fast หากขาด `CRON_SECRET`, persistent backend หรือ integration config ตั้งมาไม่ครบ
+5. รองรับ Render Free + Upstash โดยไม่ต้อง mount disk
+
+งานปฏิบัติการที่ยังต้องทำโดยเจ้าของระบบ:
+
+1. เจ้าของแจ้งว่าตั้ง `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` และ `CRON_SECRET` ที่ Render แล้ว แต่ยังไม่ได้ตรวจ runtime จริง
+2. ตั้ง `CRON_SECRET` ค่าเดียวกันใน GitHub Actions repository secret และตรวจ `SERVER_URL`
+3. commit/push/deploy โค้ดชุดนี้เมื่อเจ้าของสั่งโดยตรง
+4. ตรวจ deploy logs ว่าขึ้น `Memory storage backend is upstash`, `Runtime state backend is upstash` และ Notion schema valid
+5. ทำ smoke test ด้วย credentials จริง โดยตรวจ LINE owner check, สอน/เรียก memory, เพิ่ม/นัดซ้อน/เลื่อนนัด, Notion task, summary และ reminder
+
+### P1 — เลขาที่วางแผนการเดินทางจริง
+
+1. สอน “จุดเริ่มต้นปกติ” ของเจ้านาย เช่น บ้าน/สำนักงาน โดยเก็บเป็น memory
+2. เพิ่ม Google Maps Routes API หรือ provider อื่น เพื่อคำนวณเวลาเดินทางจากต้นทางถึง `event.location`
+3. สร้าง travel buffer และเวลาที่ควรออกเดินทาง โดยระบุแหล่งข้อมูลและเวลาที่ตรวจ
+4. แยก checklist ของนัด: เอกสาร คนที่ต้องติดต่อ ของที่ต้องเตรียม และ deadline การจอง
+5. เพิ่มคำสั่งยืนยันก่อนทำรายการภายนอกที่มีค่าใช้จ่าย ระบบยังไม่ควรจองตั๋ว/ที่พักเอง
+
+### P2 — เรียนรู้จากการคุยให้เก่งขึ้น
+
+1. เพิ่มหน้า/คำสั่งตรวจ แก้ และ pin memory โดยไม่ต้องรู้ ID
+2. แยก memory เป็น Person, Organization, Project, Preference และ Working Rule
+3. เพิ่มความสัมพันธ์ เช่น “คุณเอเป็นผู้ประสานงานโครงการ X และชอบรับเอกสารก่อน 3 วัน”
+4. ทำ extraction แบบเสนอให้ยืนยันสำหรับข้อสรุปที่ AI อนุมานเอง ไม่บันทึก inference เป็น fact ทันที
+5. พิจารณาย้าย memory ไปฐานข้อมูลถาวรเมื่อข้อมูลโตหรือมีหลาย instance
+
+### P3 — ผู้ช่วยงานชุมชน
+
+1. สร้าง Project Brief มาตรฐาน: พื้นที่ กลุ่มเป้าหมาย ปัญหา ภูมิปัญญา/วัตถุดิบในพื้นที่ งบ ผู้มีส่วนได้ส่วนเสีย ตัวชี้วัด และกำหนดส่ง
+2. ทำ workflow ของบประมาณ: opportunity → eligibility → เอกสาร → budget → approval → reporting
+3. เก็บฐานคน/หน่วยงานและบทเรียนจากโครงการเดิม
+4. เพิ่ม template สำหรับอาหารพื้นบ้าน การพึ่งตนเอง ความสุขชุมชน และกิจกรรมเด็ก
+5. หากต้องค้นข้อมูลทุนหรือกฎล่าสุด ต้องมี web research พร้อมอ้างอิงและวันที่ตรวจ ไม่ใช้ความจำโมเดลล้วน
+
+## 8. คำสั่งพัฒนาและตรวจสอบ
+
+ต้องใช้ Node.js 22 ขึ้นไป (`@line/bot-sdk` รุ่นปัจจุบันกำหนด Node 22)
+
+```bash
+cd /Users/zoyoozau/Documents/web/test/secretary-bot
+npm ci
+npm run check
+npm test
+npm audit --omit=dev
+npm start
+```
+
+ผลตรวจล่าสุด:
+
+- `npm run check` ผ่าน
+- `npm test` ผ่าน 30/30
+- `npm audit --omit=dev` พบ 0 vulnerabilities
+- integration test เปิด server ชั่วคราวหลังผ่าน Notion startup validation และตรวจ `GET /ping` ได้ `pong` แล้วปิด server
+- ยังไม่ได้ทดสอบ end-to-end กับ LINE/Google/Notion/Groq จริง เพราะการทำเช่นนั้นจะเปลี่ยนข้อมูลภายนอกหรือใช้ credentials production
+
+## 9. Deployment/operation ที่ต้องรู้
+
+- host ยืนยันแล้วว่าเป็น Render Free และ repo ไม่มี `render.yaml`; การตั้งค่าอยู่ใน dashboard
+- LINE webhook ควรชี้มาที่ `POST /webhook`
+- `GET /ping` เป็น health/keep-alive endpoint สาธารณะและไม่เปลี่ยนข้อมูล
+- `GET /trigger-summary` เปลี่ยนข้อมูลภายนอก (ส่ง LINE push) และ production ต้องส่ง header `x-cron-secret`
+- มีทั้ง internal node-cron เวลา 08:00 และ GitHub Action เวลาเดียวกัน; Upstash state กับ LINE retry key ป้องกัน summary/reminder ซ้ำหลัง restart
+- เจ้าของใช้ external ping ทุกนาทีเพื่อไม่ให้ Render Free sleep; workflow ใน repo ping ทุก 10 นาทีด้วย
+- Render Free ยังอาจ restart ได้ทุกเมื่อและไม่มี SLA แต่ memory/confirmation จะไม่หายเพราะอยู่ใน Upstash
+- Upstash standard token เขียนข้อมูลได้ ห้ามแสดงในแชท log หรือ commit; read-only token ใช้กับบอทไม่ได้
+
+## 10. ข้อควรระวังสำหรับแชทถัดไป
+
+- เริ่มด้วย `git status --short --branch`; มี `.DS_Store` ที่ modified มาก่อนงานรอบนี้และไม่ควรเขียนทับแบบไม่ตรวจ
+- อย่าอ่านหรือแสดงค่าใน `.env`
+- อย่า commit/push/deploy จนกว่าเจ้าของจะสั่งในแชทนั้น
+- อย่าเพิ่ม GitNexus/MemPalace กลับมา
+- ถ้าจะแก้ `server.js` ให้รักษา owner check, confirmation ของการเปลี่ยนข้อมูล, timezone Bangkok และ memory safety
+- โมเดล Groq เปลี่ยนสถานะได้ ต้องตรวจเอกสารทางการก่อนเปลี่ยน default
+
+## 11. Prompt สำหรับเปิดแชทใหม่
+
+คัดลอกข้อความนี้ไปใช้ได้ทันที:
+
+```text
+ช่วยพัฒนาโปรเจกต์ secretary-bot ต่อ โดยเริ่มจากอ่าน AGENTS.md และ PROJECT_HANDOFF.md ให้ครบ ตรวจ git status และห้ามเปิดเผยค่าใน .env
+
+เป้าหมายระยะนี้: ทำ P0 ใน PROJECT_HANDOFF.md ให้ production เชื่อถือได้ก่อน แล้วค่อยเริ่ม P1 เรื่องวางแผนการเดินทาง
+
+รักษาพฤติกรรมเดิมของ LINE, Google Calendar, Notion และหน่วยความจำที่สอนได้ ห้ามใช้ GitNexus/MemPalace ห้าม commit/push/deploy จนกว่าจะสั่ง และหลังแก้ต้องรัน npm run check, npm test, npm audit --omit=dev
+```
+
+งานถัดไป: ทำ P0 operational checklist บน staging ให้ครบก่อนเริ่ม P1 โดยห้ามใช้ production credentials ใน automated tests
+
+## 12. เอกสารอ้างอิงที่ต้องตรวจเมื่ออัปเดตโมเดล
+
+- [Groq model deprecations](https://console.groq.com/docs/deprecations)
+- [Groq images and vision](https://console.groq.com/docs/vision)
+- [Groq tool use](https://console.groq.com/docs/tool-use/overview)
