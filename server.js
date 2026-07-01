@@ -98,14 +98,19 @@ if (!config || !config.channelAccessToken || !config.channelSecret || !config.us
 const lineNotionUserMap = parseLineNotionUserMap(config.lineNotionUserMap);
 
 function getLineUserAccess(sourceUserId) {
-  const isOwner = sourceUserId === config.userId;
   const hasNotionMapping = Object.prototype.hasOwnProperty.call(lineNotionUserMap, sourceUserId);
   return {
-    authorized: Boolean(sourceUserId),
-    isOwner,
     lineUserId: sourceUserId || null,
     notionAuthor: hasNotionMapping ? lineNotionUserMap[sourceUserId] : null
   };
+}
+
+async function canManagePendingNotionTask(pageId, requestContext = {}) {
+  if (!pageId || !requestContext.lineUserId) return false;
+  const ownTasks = await listPendingNotionTasks(
+    getNotionIdentityOptions(requestContext, { migrateLegacy: true })
+  );
+  return ownTasks.some(task => task.id === pageId);
 }
 
 function withLineProfile(access, userProfile) {
@@ -607,10 +612,13 @@ const tools = {
       return { success: false, error: error.message };
     }
   },
-  update_notion_task: async (args) => {
+  update_notion_task: async (args, requestContext = {}) => {
     try {
       console.log('[TOOL]: update_notion_task', args);
       const { pageId, title, description, status, priority, startTime, remind } = args;
+      if (!await canManagePendingNotionTask(pageId, requestContext)) {
+        return { success: false, error: 'บัญชีนี้แก้ไขได้เฉพาะงาน Notion ของตัวเองค่ะ' };
+      }
       await updateNotionTask(pageId, { 
         title, 
         description, 
@@ -624,20 +632,23 @@ const tools = {
       return { success: false, error: error.message };
     }
   },
-  delete_notion_task: async (args) => {
+  delete_notion_task: async (args, requestContext = {}) => {
     try {
       const { pageId } = args;
+      if (!await canManagePendingNotionTask(pageId, requestContext)) {
+        return { success: false, error: 'บัญชีนี้ลบได้เฉพาะงาน Notion ของตัวเองค่ะ' };
+      }
       await deleteNotionTask(pageId);
       return { success: true };
     } catch (error) {
       return { success: false, error: error.message };
     }
   },
-  search_notion_task: async (args) => {
+  search_notion_task: async (args, requestContext = {}) => {
     try {
       console.log('[TOOL]: search_notion_task', args);
       const { query } = args;
-      const tasks = await searchNotionTask(query);
+      const tasks = await searchNotionTask(query, getNotionIdentityOptions(requestContext));
       return { success: true, tasks };
     } catch (error) {
       return { success: false, error: error.message };
@@ -936,43 +947,16 @@ app.post('/webhook', webhookMiddleware, (req, res) => {
 async function handleEvent(event) {
   const sourceUserId = event.source && event.source.userId;
   const access = getLineUserAccess(sourceUserId);
-  if (!sourceUserId || !access.authorized) {
-    console.warn('[SECURITY]: Ignored event from an unauthorized LINE user.');
+  if (!sourceUserId) {
+    console.warn('[SECURITY]: Ignored event without a LINE user identity.');
     return replyAccessDenied(event);
   }
 
   if (event.type === 'postback') {
-    const action = new URLSearchParams(event.postback.data).get('action');
-    if (!access.isOwner && action !== 'done_task') {
-      return replyAccessDenied(event, 'บัญชีนี้ดูและปิดได้เฉพาะงาน Notion ของตัวเองค่ะ');
-    }
     return handlePostbackEvent(event, access);
   }
 
   if (event.type !== 'message') return;
-
-  if (!access.isOwner) {
-    if (event.message.type === 'text') {
-      const userMessage = event.message.text.trim();
-      if (isPendingNotionTaskRequest(userMessage)) {
-        let userProfile = { displayName: null };
-        try {
-          userProfile = await client.getProfile(sourceUserId);
-        } catch (error) {
-          console.warn('[LINE ERROR]: Could not fetch user profile for Notion identity:', error.message);
-        }
-        const requestAccess = withLineProfile(access, userProfile);
-        return replySummary(event.replyToken, userMessage, {
-          ...requestAccess,
-          includeCalendar: false
-        });
-      }
-    }
-    if (event.message.type === 'audio') {
-      return handleAudioEvent(event, { ...access, includeCalendar: false });
-    }
-    return replyAccessDenied(event, 'บัญชีนี้ถามและปิดได้เฉพาะงานค้าง Notion ของตัวเองค่ะ');
-  }
 
   if (event.message.type === 'audio') {
     return handleAudioEvent(event, access);
@@ -987,7 +971,7 @@ async function handleEvent(event) {
     console.log(`[USER]: ${userMessage}`);
 
     // Fetch user profile name from LINE
-    let userProfile = { displayName: 'เจ้านาย (ไม่ระบุชื่อ)' };
+    let userProfile = { displayName: null };
     try {
       userProfile = await client.getProfile(event.source.userId);
     } catch (e) {
@@ -997,7 +981,10 @@ async function handleEvent(event) {
 
     if (isScheduleSummaryRequest(userMessage)) {
       try {
-        await replySummary(event.replyToken, userMessage, requestAccess);
+        await replySummary(event.replyToken, userMessage, {
+          ...requestAccess,
+          includeCalendar: !isPendingNotionTaskRequest(userMessage)
+        });
         return;
       } catch (err) {
         console.error('replySummary critical error:', err);
@@ -1026,7 +1013,7 @@ async function handleAudioEvent(event, access = getLineUserAccess(event.source &
     if (transcription) {
       console.log(`[STT]: ${transcription}`);
 
-      let userProfile = { displayName: access.isOwner ? 'เจ้านาย (ไม่ระบุชื่อ)' : null };
+      let userProfile = { displayName: null };
       try {
         userProfile = await client.getProfile(event.source.userId);
       } catch (error) {
@@ -1034,18 +1021,11 @@ async function handleAudioEvent(event, access = getLineUserAccess(event.source &
       }
       const requestAccess = withLineProfile(access, userProfile);
 
-      if (!access.isOwner) {
-        if (isPendingNotionTaskRequest(transcription)) {
-          return replySummary(event.replyToken, transcription, {
-            ...requestAccess,
-            includeCalendar: false
-          });
-        }
-        return replyAccessDenied(event, 'บัญชีนี้ถามและปิดได้เฉพาะงานค้าง Notion ของตัวเองค่ะ');
-      }
-      
       if (isScheduleSummaryRequest(transcription)) {
-        return replySummary(event.replyToken, transcription, requestAccess).catch(err => {
+        return replySummary(event.replyToken, transcription, {
+          ...requestAccess,
+          includeCalendar: !isPendingNotionTaskRequest(transcription)
+        }).catch(err => {
           console.error('replySummary error (Audio):', err);
           return replyWithAI(event.replyToken, transcription, userProfile, requestAccess);
         });
@@ -1102,15 +1082,9 @@ async function handlePostbackEvent(event, access = getLineUserAccess(event.sourc
   if (action === 'done_task') {
     const pageId = data.get('id');
     try {
-      if (!access.isOwner) {
-        const ownTasks = await listPendingNotionTasks({
-          lineUserId: access.lineUserId,
-          migrateLegacy: false
-        });
-        if (!ownTasks.some(task => task.id === pageId)) {
-          console.warn('[SECURITY]: Refused Notion update outside the LINE identity.');
-          return replyAccessDenied(event, 'ขออภัยค่ะ บัญชีนี้ปิดได้เฉพาะงาน Notion ของตัวเองค่ะ');
-        }
+      if (!await canManagePendingNotionTask(pageId, access)) {
+        console.warn('[SECURITY]: Refused Notion update outside the LINE identity.');
+        return replyAccessDenied(event, 'ขออภัยค่ะ บัญชีนี้ปิดได้เฉพาะงาน Notion ของตัวเองค่ะ');
       }
       await updateNotionTask(pageId, { status: 'Done' });
       return client.replyMessage({
@@ -1451,7 +1425,7 @@ async function replyWithAI(replyToken, userMessage, userProfile, requestContext 
   }
 
   const systemInstruction = `คุณคือ 'เลขาหมู' เลขาส่วนตัวที่สุภาพ กระชับ ตอบ 'ค่ะ/คะ' เสมอ
-ภารกิจ: จัดการ Google Calendar, Notion, หน่วยความจำ และ Project Brief งานชุมชนตามคำสั่งเจ้านาย (${userProfile.displayName})
+ภารกิจ: จัดการ Google Calendar, Notion, หน่วยความจำ และ Project Brief งานชุมชนตามคำสั่งเจ้านาย (${userProfile.displayName || 'ผู้ใช้ LINE'})
 
 กฎเหล็กการเลือกเครื่องมือ:
 1. สั่ง "เพิ่ม/จด/ลงนัด" + มีเวลา + มีหัวข้อ -> ใช้ create_calendar_event ทันที (ห้ามเช็ค list ก่อน) และส่ง location/description ไปด้วยเมื่อเจ้านายระบุ
@@ -1539,7 +1513,10 @@ async function deliverPushOnce(deliveryKey, buildRequest) {
 async function sendPushSummary() {
   const summaryDate = formatInTimeZone(clock(), BANGKOK_TIME_ZONE, 'yyyy-MM-dd');
   return deliverPushOnce(`summary:${summaryDate}`, async () => {
-    const data = await getDailySummaryData();
+    const data = await getDailySummaryData(clock(), {
+      lineUserId: config.userId,
+      notionAuthor: lineNotionUserMap[config.userId] || null
+    });
     const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
     const systemInstruction = "คุณคือเลขาส่วนตัว วิเคราะห์รายการวันนี้และเสนอไอเดียเตรียมตัวสั้นๆ รวมถึงการเดินทางหรือสิ่งที่ต้องจองเมื่อมีข้อมูลสถานที่ (บรรทัดเดียวจบ) ห้ามทักทายและห้ามเดาเวลาเดินทาง";
     const prompt = `Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
@@ -1583,6 +1560,10 @@ async function checkNotionReminders() {
     
     for (const task of tasks) {
       if (!task.date || !task.remind) continue; // Only process if remind is true
+      if (!task.lineUserId) {
+        console.warn(`[NOTION REMINDER]: Skipped task ${task.id} because it has no LINE User ID.`);
+        continue;
+      }
       
       const taskTime = parseISO(task.date);
       const diffMinutes = differenceInMinutes(taskTime, now);
@@ -1592,12 +1573,12 @@ async function checkNotionReminders() {
         const timeStr = formatInTimeZone(taskTime, 'Asia/Bangkok', 'HH:mm');
         const flexReminder = createReminderFlex(task.title, timeStr, 'notion', { url: task.url, taskId: task.id });
         await deliverPushOnce(`notion:5min:${task.id}:${task.date}`, async () => ({
-          to: config.userId,
+          to: task.lineUserId,
           messages: [flexReminder]
         }));
       }
       
-      // 2. Remind when due. Never mark work Done without the owner's action.
+      // 2. Remind when due. Never mark work Done without the task owner's action.
       if (diffMinutes <= 0 && diffMinutes >= -1) {
         const timeStr = formatInTimeZone(taskTime, BANGKOK_TIME_ZONE, 'HH:mm');
         const flexReminder = createReminderFlex(task.title, timeStr, 'notion', {
@@ -1606,7 +1587,7 @@ async function checkNotionReminders() {
           due: true
         });
         await deliverPushOnce(`notion:due:${task.id}:${task.date}`, async () => ({
-          to: config.userId,
+          to: task.lineUserId,
           messages: [flexReminder]
         }));
       }

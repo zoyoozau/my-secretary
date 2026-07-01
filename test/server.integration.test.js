@@ -112,7 +112,7 @@ test('adds a calendar event through LINE while preserving parsed times', async (
   assert.equal(line.replies[0].messages[0].type, 'flex');
 });
 
-test('rejects non-owner LINE events without mutating Calendar', async (t) => {
+test('all LINE users share the same Calendar', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const line = createLineMock();
@@ -122,7 +122,10 @@ test('rejects non-owner LINE events without mutating Calendar', async (t) => {
     stateFilePath: path.join(directory, 'state.json'),
     services: {
       listEvents: async () => [],
-      createEvent: async () => { createCalls++; }
+      createEvent: async () => {
+        createCalls++;
+        return { htmlLink: 'https://calendar.test/shared-event' };
+      }
     }
   });
   const event = textEvent('เพิ่มนัด วันที่ 15 ประชุม เวลา 10.00-11.00');
@@ -130,8 +133,8 @@ test('rejects non-owner LINE events without mutating Calendar', async (t) => {
 
   await bot.handleEvent(event);
 
-  assert.equal(createCalls, 0);
-  assert.match(line.replies[0].messages[0].text, /เฉพาะงานค้าง Notion/);
+  assert.equal(createCalls, 1);
+  assert.equal(line.replies[0].messages[0].type, 'flex');
 });
 
 test('LINE users automatically see only pending Notion tasks matching their identity', async (t) => {
@@ -191,7 +194,7 @@ test('LINE users cannot complete another identity task by forging a postback', a
     services: {
       listPendingNotionTasks: async options => {
         assert.equal(options.lineUserId, 'line-a');
-        assert.equal(options.migrateLegacy, false);
+        assert.equal(options.migrateLegacy, true);
         return [{ id: 'task-a' }];
       },
       updateNotionTask: async (...args) => updated.push(args)
@@ -204,6 +207,62 @@ test('LINE users cannot complete another identity task by forging a postback', a
   assert.deepEqual(updated, [['task-a', { status: 'Done' }]]);
   assert.match(line.replies[0].messages[0].text, /เฉพาะงาน Notion ของตัวเอง/);
   assert.match(line.replies[1].messages[0].text, /Done/);
+});
+
+test('the configured owner also cannot complete another LINE identity task', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  let updateCalls = 0;
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    services: {
+      listPendingNotionTasks: async options => {
+        assert.equal(options.lineUserId, OWNER);
+        return [{ id: 'owner-task' }];
+      },
+      updateNotionTask: async () => { updateCalls++; }
+    }
+  });
+
+  await bot.handleEvent(postbackEvent('action=done_task&id=another-user-task'));
+
+  assert.equal(updateCalls, 0);
+  assert.match(line.replies[0].messages[0].text, /เฉพาะงาน Notion ของตัวเอง/);
+});
+
+test('Notion edit and delete tools enforce the caller identity', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  const updates = [];
+  const deletes = [];
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    services: {
+      listPendingNotionTasks: async options => options.lineUserId === 'line-a' ? [{ id: 'task-a' }] : [],
+      updateNotionTask: async (...args) => updates.push(args),
+      deleteNotionTask: async (...args) => deletes.push(args)
+    }
+  });
+  const context = { lineUserId: 'line-a', notionAuthor: 'เอ' };
+
+  assert.equal((await bot.tools.update_notion_task({ pageId: 'task-b', status: 'Done' }, context)).success, false);
+  assert.equal((await bot.tools.delete_notion_task({ pageId: 'task-b' }, context)).success, false);
+  assert.equal((await bot.tools.update_notion_task({ pageId: 'task-a', priority: 'High' }, context)).success, true);
+  assert.equal((await bot.tools.delete_notion_task({ pageId: 'task-a' }, context)).success, true);
+
+  assert.deepEqual(updates, [['task-a', {
+    title: undefined,
+    description: undefined,
+    status: undefined,
+    priority: 'High',
+    date: undefined,
+    remind: undefined
+  }]]);
+  assert.deepEqual(deletes, [['task-a']]);
 });
 
 test('conflict confirmation survives a bot restart before creating the event', async (t) => {
@@ -522,19 +581,29 @@ test('daily summary remains deduplicated after a bot restart', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
   const stateFilePath = path.join(directory, 'state.json');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const summaryIdentities = [];
+  const config = {
+    ...BASE_CONFIG,
+    notionApiKey: 'notion-key',
+    notionDatabaseId: 'notion-database'
+  };
   const services = {
-    listPendingNotionTasks: async () => [],
+    listPendingNotionTasks: async options => {
+      summaryIdentities.push(options);
+      return [];
+    },
     listEvents: async () => []
   };
 
   const firstLine = createLineMock();
-  const firstBot = createBot({ line: firstLine, stateFilePath, services });
+  const firstBot = createBot({ line: firstLine, stateFilePath, config, services });
   assert.equal(await firstBot.sendPushSummary(), true);
   assert.equal(firstLine.pushes.length, 1);
   assert.match(firstLine.pushes[0].retryKey, /^[0-9a-f-]{36}$/);
+  assert.equal(summaryIdentities[0].lineUserId, OWNER);
 
   const secondLine = createLineMock();
-  const secondBot = createBot({ line: secondLine, stateFilePath, services });
+  const secondBot = createBot({ line: secondLine, stateFilePath, config, services });
   assert.equal(await secondBot.sendPushSummary(), false);
   assert.equal(secondLine.pushes.length, 0);
 });
@@ -553,6 +622,7 @@ test('Notion and Calendar reminders remain deduplicated after restart', async (t
     listPendingNotionTasks: async () => [{
       id: 'task-1',
       title: 'ส่งเอกสาร',
+      lineUserId: 'line-a',
       date: '2026-06-30T12:04:00+07:00',
       remind: true,
       url: 'https://notion.test/task-1'
@@ -571,6 +641,7 @@ test('Notion and Calendar reminders remain deduplicated after restart', async (t
   await firstBot.checkNotionReminders();
   await firstBot.checkCalendarReminders();
   assert.equal(firstLine.pushes.length, 2);
+  assert.deepEqual(firstLine.pushes.map(push => push.request.to).sort(), [OWNER, 'line-a'].sort());
 
   const secondLine = createLineMock();
   const secondBot = createBot({ line: secondLine, stateFilePath, config, services });

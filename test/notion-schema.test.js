@@ -6,6 +6,7 @@ const {
   addNotionTask,
   ensureNotionUserIdentityProperty,
   listPendingNotionTasks,
+  searchNotionTask,
   validateNotionSchema
 } = require('../lib/notion');
 
@@ -197,4 +198,40 @@ test('filters by LINE identity and migrates matching legacy Author tasks', async
       'LINE User ID': { rich_text: [{ text: { content: 'line-a' } }] }
     }
   }]);
+});
+
+test('searches Notion tasks only inside the LINE identity', async () => {
+  let queryArgs;
+  const client = {
+    databases: {
+      query: async args => {
+        queryArgs = args;
+        return { results: [] };
+      }
+    }
+  };
+
+  await searchNotionTask('เอกสาร', {
+    author: 'เอ',
+    lineUserId: 'line-a',
+    client,
+    config: { notionDatabaseId: 'test-database' }
+  });
+
+  assert.deepEqual(queryArgs.filter, {
+    and: [
+      { property: 'Task', title: { contains: 'เอกสาร' } },
+      {
+        or: [
+          { property: 'LINE User ID', rich_text: { equals: 'line-a' } },
+          {
+            and: [
+              { property: 'LINE User ID', rich_text: { is_empty: true } },
+              { property: 'Author', rich_text: { equals: 'เอ' } }
+            ]
+          }
+        ]
+      }
+    ]
+  });
 });
