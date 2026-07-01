@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check index.js && node --check lib/calendar.js && node --check lib/config.js && node --check lib/flex.js && node --check lib/intent.js && node --check lib/line.js && node --check lib/memory.js && node --check lib/notion.js && node --check lib/runtime-config.js && node --check lib/runtime-state.js",
+    "check": "node --check server.js && node --check index.js && node --check lib/calendar.js && node --check lib/config.js && node --check lib/flex.js && node --check lib/intent.js && node --check lib/line.js && node --check lib/memory.js && node --check lib/notion.js && node --check lib/runtime-config.js && node --check lib/runtime-state.js && node --check lib/travel.js",
     "test": "node --test"
   },
   "keywords": [],

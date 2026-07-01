@@ -77,6 +77,7 @@ function createBot({ line, stateFilePath, config = BASE_CONFIG, env, services = 
     services: {
       ensureMemoryStorageReady: () => {},
       getMemoryContext: () => 'ยังไม่มีข้อมูลระยะยาวที่บันทึกไว้',
+      listMemories: async () => [],
       ...services
     }
   });
@@ -263,6 +264,109 @@ test('routes a Groq tool call into mocked Notion and replies on LINE', async (t)
   assert.equal(notionArgs[0], 'เตรียมเอกสารชุมชน');
   assert.equal(notionArgs[2], 'High');
   assert.equal(line.replies[0].messages[0].type, 'flex');
+});
+
+test('routes travel planning through the provider and replies with a sourced Flex plan', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  const requests = [];
+  let travelArgs;
+  const httpClient = {
+    post: async (_url, payload) => {
+      requests.push(payload);
+      if (requests.length === 1) {
+        const toolNames = payload.tools.map(tool => tool.function.name);
+        assert.ok(toolNames.includes('plan_travel'));
+        assert.match(payload.messages[0].content, /สำนักงานปกติอยู่ที่สงขลา/);
+        return {
+          data: {
+            choices: [{
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [{
+                  id: 'tool-travel-1',
+                  type: 'function',
+                  function: {
+                    name: 'plan_travel',
+                    arguments: JSON.stringify({
+                      origin: 'สำนักงาน สงขลา',
+                      destination: 'ศาลากลางจังหวัดสงขลา',
+                      arrivalTime: '2026-07-01T12:00:00+07:00'
+                    })
+                  }
+                }]
+              }
+            }]
+          }
+        };
+      }
+      return { data: { choices: [{ message: { role: 'assistant', content: 'เตรียมแผนให้แล้วค่ะ' } }] } };
+    }
+  };
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    config: { ...BASE_CONFIG, groqApiKey: 'groq-test-key' },
+    httpClient,
+    services: {
+      listMemories: async () => [{
+        id: 'memory-location-1',
+        category: 'location',
+        fact: 'สำนักงานปกติอยู่ที่สงขลา'
+      }],
+      computeTravelPlan: async args => {
+        travelArgs = args;
+        return {
+          ...args,
+          travelMode: 'DRIVE',
+          arrivalTime: '2026-07-01T05:00:00.000Z',
+          leaveAt: '2026-07-01T03:59:00.000Z',
+          durationMinutes: 46,
+          bufferMinutes: 15,
+          distanceMeters: 12345,
+          checkedAt: '2026-06-30T05:00:00.000Z',
+          routeTimeBasis: '2026-07-01T03:45:00.000Z',
+          trafficAware: true,
+          source: 'Google Maps Routes API'
+        };
+      }
+    }
+  });
+
+  await bot.handleEvent(textEvent('ช่วยวางแผนเดินทางจากสำนักงานไปศาลากลางให้ถึงเที่ยงพรุ่งนี้'));
+
+  assert.equal(travelArgs.origin, 'สำนักงาน สงขลา');
+  assert.equal(travelArgs.destination, 'ศาลากลางจังหวัดสงขลา');
+  assert.equal(line.replies.length, 1);
+  assert.equal(line.replies[0].messages.length, 1);
+  assert.equal(line.replies[0].messages[0].type, 'flex');
+  assert.match(JSON.stringify(line.replies[0]), /Google Maps Routes API/);
+});
+
+test('travel planning asks for a missing origin without calling the provider', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  let providerCalls = 0;
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    services: {
+      computeTravelPlan: async () => { providerCalls++; }
+    }
+  });
+
+  const result = await bot.tools.plan_travel({
+    destination: 'ศาลากลางจังหวัดสงขลา',
+    arrivalTime: '2026-07-01T12:00:00+07:00'
+  });
+
+  assert.equal(result.success, false);
+  assert.equal(result.missingOrigin, true);
+  assert.equal(providerCalls, 0);
+  assert.match(result.error, /ต้นทาง/);
 });
 
 test('daily summary remains deduplicated after a bot restart', async (t) => {

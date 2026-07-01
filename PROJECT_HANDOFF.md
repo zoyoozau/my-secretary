@@ -3,7 +3,7 @@
 อัปเดตล่าสุด: 1 กรกฎาคม 2026
 Git root: `/Users/zoyoozau/Documents/web/test/secretary-bot`
 Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `1e76744`
-สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว commit หลักถูก push; กำลังแก้ production validation ให้ schema ที่ไม่มี optional `In Progress` เริ่มระบบได้
+สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy, เจ้าของตั้ง `GOOGLE_MAPS_API_KEY` บน Render แล้ว และ local smoke test เรียก Routes API จริงผ่าน
 
 ## 1. เป้าหมายของผลิตภัณฑ์
 
@@ -60,6 +60,15 @@ Branch/ฐานก่อนเริ่มงานรอบนี้: `main` �
 - Render Free ใช้ Upstash Redis เมื่อมี `UPSTASH_REDIS_REST_URL` และ `UPSTASH_REDIS_REST_TOKEN`; ไม่ต้องใช้ disk path
 - หากไม่มี Upstash ระบบยังรองรับ `MEMORY_FILE_PATH` และ `RUNTIME_STATE_FILE_PATH` สำหรับ host ที่มี persistent disk
 
+### การวางแผนเดินทาง (P1 เริ่มต้น)
+
+- สอนบ้าน สำนักงาน หรือจุดเริ่มต้นปกติผ่านบทสนทนาได้ โดย AI เก็บใน memory หมวด `location`
+- tool `plan_travel` คำนวณเวลาจากต้นทางไปปลายทางด้วย Google Maps Routes API เมื่อมีต้นทาง ปลายทาง และเวลาที่ต้องถึงครบ
+- รถยนต์และมอเตอร์ไซค์ใช้ `TRAFFIC_AWARE`; ขนส่งสาธารณะส่งเวลาที่ต้องถึงให้ provider โดยตรง
+- บวกเวลาเผื่อเริ่มต้น 15 นาที (กำหนดเองได้ 0–180 นาที) แล้วแสดงเวลาที่ควรออก ระยะเวลา ระยะทาง แหล่งข้อมูล เวลาตรวจ และช่วงเวลาที่ใช้ประเมิน
+- ตอบเป็น LINE Flex พร้อมปุ่มเปิดเส้นทาง; หากขาดต้นทางหรือยังไม่ตั้ง Routes API จะบอกข้อมูลที่ขาดและไม่เดาเวลา
+- ยังไม่คำนวณ travel plan อัตโนมัติใน daily summary/reminder และยังไม่ทำรายการจองหรือรายการที่มีค่าใช้จ่าย
+
 GitNexus และ MemPalace ถูกถอดออกทั้งหมดแล้ว ไม่มี CLI, config หรือไฟล์ entity เหลือในโปรเจกต์ และห้ามเพิ่มกลับมา
 
 ## 3. ภาพรวมสถาปัตยกรรม
@@ -92,6 +101,7 @@ flowchart LR
 | `lib/calendar.js` | Google OAuth และ Calendar CRUD/query |
 | `lib/notion.js` | Notion task CRUD/search และ startup schema validation |
 | `lib/memory.js` | หน่วยความจำที่ผู้ใช้สอนและลบได้ รองรับ Upstash/JSON |
+| `lib/travel.js` | Google Maps Routes provider และการคำนวณเวลาออกเดินทาง/เวลาเผื่อ |
 | `lib/runtime-config.js` | fail-fast validation ของ production environment |
 | `lib/runtime-state.js` | state ถาวรของ confirmation และ delivery idempotency รองรับ Upstash/JSON |
 | `lib/intent.js` | static parser สำหรับคำสั่งเพิ่มนัดที่ชัดเจน |
@@ -118,6 +128,7 @@ flowchart LR
 | `GROQ_TRANSCRIPTION_MODEL` | แนะนำ | โมเดลถอดเสียง |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_TOKENS` | ใช้ Calendar | OAuth credentials/tokens |
 | `SELECTED_CALENDAR_ID` | แนะนำ | calendar เป้าหมาย; default `primary` |
+| `GOOGLE_MAPS_API_KEY` | ใช้ travel planning | API key ที่เปิด Google Maps Routes API; หากไม่ตั้ง flow อื่นยังทำงานได้ |
 | `NOTION_API_KEY`, `NOTION_DATABASE_ID` | ใช้ Notion | task database |
 | `CRON_SECRET` | ใช่บน production | ป้องกัน `/trigger-summary`; ต้องตั้งค่าเดียวกันใน GitHub Actions secret |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | แนะนำบน Render Free | เก็บ memory, confirmation และ delivery state แบบถาวร; ต้องตั้งทั้งคู่และใช้ standard write token |
@@ -162,6 +173,8 @@ flowchart LR
 - เพิ่ม startup validation สำหรับ Notion schema, production config, memory file และ runtime state
 - ย้าย pending conflict confirmation, daily summary และ reminder dedupe จาก RAM ไป durable backend
 - เพิ่ม Upstash Redis backend สำหรับ Render Free; confirmation ใช้ key ที่มี TTL และ consume แบบ atomic ส่วน local development ยังใช้ atomic JSON
+- เริ่ม P1: เพิ่ม Google Maps Routes provider, `plan_travel` tool, memory หมวด `location` และ Flex card ที่บอกเวลาออก/เวลาเผื่อ/แหล่งข้อมูล
+- แก้ intent routing ไม่ให้คำว่า “เดินทางพรุ่งนี้” ถูกตีความเป็นคำขอดู summary เพราะ substring `งาน`
 - ใช้ LINE retry key แบบ deterministic ป้องกัน push ซ้ำแม้ process หยุดหลัง LINE รับข้อความแต่ก่อนบันทึกสถานะ
 - ทำ `server.js` เป็น factory ที่ inject LINE, Google, Notion และ Groq mocks ได้
 - เพิ่ม static check และ tests 31 รายการ รวม Upstash persistence/fallback, owner check, cron auth, integration flow เพิ่มนัด นัดซ้อน เลื่อนนัด Groq→Notion summary/reminder restart และ startup
@@ -188,9 +201,9 @@ flowchart LR
 
 ### P1 — เลขาที่วางแผนการเดินทางจริง
 
-1. สอน “จุดเริ่มต้นปกติ” ของเจ้านาย เช่น บ้าน/สำนักงาน โดยเก็บเป็น memory
-2. เพิ่ม Google Maps Routes API หรือ provider อื่น เพื่อคำนวณเวลาเดินทางจากต้นทางถึง `event.location`
-3. สร้าง travel buffer และเวลาที่ควรออกเดินทาง โดยระบุแหล่งข้อมูลและเวลาที่ตรวจ
+1. เริ่มแล้ว: สอน “จุดเริ่มต้นปกติ” เช่น บ้าน/สำนักงาน และเก็บเป็น memory หมวด `location`; ถัดไปควรเพิ่มคำสั่งตรวจ/เลือก default เมื่อมีหลายต้นทาง
+2. เริ่มแล้ว: เพิ่ม Google Maps Routes API provider และ `plan_travel`; ถัดไปควรผูกกับ `event.location` แบบเลือกนัดโดยตรงและรองรับ Place ID เพื่อลดความกำกวมของ address
+3. เริ่มแล้ว: มี travel buffer และเวลาที่ควรออก พร้อมแหล่งข้อมูล/เวลาตรวจ; ถัดไปควรพิจารณาคำนวณซ้ำใกล้เวลาออกและแจ้งเตือนแบบ dedupe
 4. แยก checklist ของนัด: เอกสาร คนที่ต้องติดต่อ ของที่ต้องเตรียม และ deadline การจอง
 5. เพิ่มคำสั่งยืนยันก่อนทำรายการภายนอกที่มีค่าใช้จ่าย ระบบยังไม่ควรจองตั๋ว/ที่พักเอง
 
@@ -226,10 +239,11 @@ npm start
 ผลตรวจล่าสุด:
 
 - `npm run check` ผ่าน
-- `npm test` ผ่าน 31/31
+- `npm test` ผ่าน 37/37
 - `npm audit --omit=dev` พบ 0 vulnerabilities
 - integration test เปิด server ชั่วคราวหลังผ่าน Notion startup validation และตรวจ `GET /ping` ได้ `pong` แล้วปิด server
-- ยังไม่ได้ทดสอบ end-to-end กับ LINE/Google/Notion/Groq จริง เพราะการทำเช่นนั้นจะเปลี่ยนข้อมูลภายนอกหรือใช้ credentials production
+- local smoke test เรียก Google Maps Routes API จริงหนึ่งครั้งด้วยสถานที่สาธารณะ ผ่านแบบ `TRAFFIC_AWARE` โดยไม่แสดง key และไม่เปลี่ยนข้อมูล Calendar/Notion/LINE
+- ยังไม่ได้ทดสอบ end-to-end travel flow ผ่าน LINE production; Google Calendar, Notion และ Groq ยังใช้ automated mocks เพื่อไม่เปลี่ยนข้อมูลภายนอกโดยไม่จำเป็น
 
 ## 9. Deployment/operation ที่ต้องรู้
 
@@ -263,10 +277,12 @@ npm start
 รักษาพฤติกรรมเดิมของ LINE, Google Calendar, Notion และหน่วยความจำที่สอนได้ ห้ามใช้ GitNexus/MemPalace ห้าม commit/push/deploy จนกว่าจะสั่ง และหลังแก้ต้องรัน npm run check, npm test, npm audit --omit=dev
 ```
 
-งานถัดไป: ทำ P0 operational checklist บน staging ให้ครบก่อนเริ่ม P1 โดยห้ามใช้ production credentials ใน automated tests
+งานถัดไป: ตรวจ deploy log และทำ smoke test travel flow ผ่าน LINE production ด้วยนัด/สถานที่จริงที่เจ้าของเลือก ก่อนต่อ P1 ให้เลือกนัดจาก Calendar และแจ้งเตือนเวลาออกเดินทาง โดยห้ามใช้ production credentials ใน automated tests
 
 ## 12. เอกสารอ้างอิงที่ต้องตรวจเมื่ออัปเดตโมเดล
 
 - [Groq model deprecations](https://console.groq.com/docs/deprecations)
 - [Groq images and vision](https://console.groq.com/docs/vision)
 - [Groq tool use](https://console.groq.com/docs/tool-use/overview)
+- [Google Maps Routes API](https://developers.google.com/maps/documentation/routes)
+- [Compute Routes](https://developers.google.com/maps/documentation/routes/compute_route_directions)
