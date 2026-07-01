@@ -266,6 +266,81 @@ test('routes a Groq tool call into mocked Notion and replies on LINE', async (t)
   assert.equal(line.replies[0].messages[0].type, 'flex');
 });
 
+test('routes a community Project Brief through structured memory and reports missing fields', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  const requests = [];
+  let savedBrief;
+  const httpClient = {
+    post: async (_url, payload) => {
+      requests.push(payload);
+      if (requests.length === 1) {
+        const toolNames = payload.tools.map(tool => tool.function.name);
+        assert.ok(toolNames.includes('upsert_community_project_brief'));
+        assert.ok(toolNames.includes('list_community_project_briefs'));
+        assert.match(payload.messages[0].content, /บันทึกเฉพาะข้อมูลที่เจ้านายบอกชัดเจน/);
+        return {
+          data: {
+            choices: [{
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [{
+                  id: 'tool-community-1',
+                  type: 'function',
+                  function: {
+                    name: 'upsert_community_project_brief',
+                    arguments: JSON.stringify({
+                      name: 'ครัวพื้นบ้านเพื่อเด็ก',
+                      area: 'ตำบลตัวอย่าง จังหวัดสงขลา',
+                      targetGroup: 'เด็กอายุ 7-12 ปี',
+                      localAssets: 'ปลาและผักพื้นบ้าน'
+                    })
+                  }
+                }]
+              }
+            }]
+          }
+        };
+      }
+      return {
+        data: {
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: 'สร้าง Project Brief ให้แล้วค่ะ ตอนนี้ยังข้อมูลงบประมาณและกำหนดส่งนะคะ'
+            }
+          }]
+        }
+      };
+    }
+  };
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    config: { ...BASE_CONFIG, groqApiKey: 'groq-test-key' },
+    httpClient,
+    services: {
+      upsertCommunityProject: async args => {
+        savedBrief = args;
+        return {
+          created: true,
+          project: { id: 'brief-1', ...args },
+          missingFields: ['problem', 'budget', 'stakeholders', 'indicators', 'deadline']
+        };
+      }
+    }
+  });
+
+  await bot.handleEvent(textEvent('สร้าง Project Brief ครัวพื้นบ้านเพื่อเด็ก ที่ตำบลตัวอย่าง กลุ่มเป้าหมายเด็ก 7-12 ปี ใช้ปลาและผักพื้นบ้าน'));
+
+  assert.equal(savedBrief.name, 'ครัวพื้นบ้านเพื่อเด็ก');
+  assert.equal(savedBrief.area, 'ตำบลตัวอย่าง จังหวัดสงขลา');
+  assert.equal(line.replies[0].messages[0].type, 'text');
+  assert.match(line.replies[0].messages[0].text, /งบประมาณ/);
+});
+
 test('routes travel planning through the provider and replies with a sourced Flex plan', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

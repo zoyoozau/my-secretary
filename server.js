@@ -40,8 +40,10 @@ const {
   ensureMemoryStorageReady = defaultMemoryService.ensureMemoryStorageReady,
   forgetMemory = defaultMemoryService.forgetMemory,
   getMemoryContext = defaultMemoryService.getMemoryContext,
+  listCommunityProjects = defaultMemoryService.listCommunityProjects,
   listMemories = defaultMemoryService.listMemories,
-  rememberFact = defaultMemoryService.rememberFact
+  rememberFact = defaultMemoryService.rememberFact,
+  upsertCommunityProject = defaultMemoryService.upsertCommunityProject
 } = services;
 
 const app = express();
@@ -300,6 +302,41 @@ const groqTools = [
           query: { type: "string", description: "ข้อความหรือ ID ของข้อมูลที่ต้องการลบ" }
         },
         required: ["query"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "upsert_community_project_brief",
+      description: "สร้างหรืออัปเดต Project Brief งานชุมชนแบบมีโครงสร้าง บันทึกเฉพาะข้อมูลที่เจ้านายระบุจริง และเติมทีละหัวข้อได้",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "ชื่อโครงการ ใช้ชื่อเดิมทุกครั้งเมื่อต้องการอัปเดต brief เดิม" },
+          area: { type: "string", description: "พื้นที่ดำเนินงานตามที่เจ้านายระบุ" },
+          targetGroup: { type: "string", description: "กลุ่มเป้าหมาย" },
+          problem: { type: "string", description: "ปัญหาหรือความต้องการที่ต้องการแก้" },
+          localAssets: { type: "string", description: "ภูมิปัญญา ทรัพยากร หรือวัตถุดิบในพื้นที่" },
+          budget: { type: "string", description: "งบประมาณหรือข้อจำกัดด้านงบ ถ้ายังไม่ทราบให้เว้นไว้ ห้ามเดา" },
+          stakeholders: { type: "string", description: "คน กลุ่ม หรือหน่วยงานที่มีส่วนได้ส่วนเสีย" },
+          indicators: { type: "string", description: "ตัวชี้วัดความสำเร็จ" },
+          deadline: { type: "string", description: "กำหนดส่งหรือกรอบเวลา เก็บตามถ้อยคำที่เจ้านายระบุ" }
+        },
+        required: ["name"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_community_project_briefs",
+      description: "ค้นหาหรือเรียกดู Project Brief งานชุมชนที่บันทึกไว้ รวมทั้งหัวข้อที่ยังขาด",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "ชื่อโครงการ พื้นที่ หรือคำค้น เว้นว่างเพื่อดูโครงการล่าสุด" }
+        }
       }
     }
   }
@@ -617,6 +654,22 @@ const tools = {
     try {
       const removed = await forgetMemory(args.query);
       return { success: true, removedCount: removed.length, removed };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  upsert_community_project_brief: async (args) => {
+    try {
+      const result = await upsertCommunityProject(args, 'line');
+      return { success: true, ...result };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+  list_community_project_briefs: async (args = {}) => {
+    try {
+      const projects = await listCommunityProjects(args.query || '', 20);
+      return { success: true, projects };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -1290,7 +1343,7 @@ async function replyWithAI(replyToken, userMessage, userProfile) {
   }
 
   const systemInstruction = `คุณคือ 'เลขาหมู' เลขาส่วนตัวที่สุภาพ กระชับ ตอบ 'ค่ะ/คะ' เสมอ
-ภารกิจ: จัดการ Google Calendar และ Notion ตามคำสั่งเจ้านาย (${userProfile.displayName})
+ภารกิจ: จัดการ Google Calendar, Notion, หน่วยความจำ และ Project Brief งานชุมชนตามคำสั่งเจ้านาย (${userProfile.displayName})
 
 กฎเหล็กการเลือกเครื่องมือ:
 1. สั่ง "เพิ่ม/จด/ลงนัด" + มีเวลา + มีหัวข้อ -> ใช้ create_calendar_event ทันที (ห้ามเช็ค list ก่อน) และส่ง location/description ไปด้วยเมื่อเจ้านายระบุ
@@ -1304,6 +1357,9 @@ async function replyWithAI(replyToken, userMessage, userProfile) {
 9. เมื่อเจ้านายขอวางแผนเดินทางและมีต้นทาง ปลายทาง เวลาที่ต้องถึงครบ ให้ใช้ plan_travel ห้ามคำนวณหรือเดาเวลาเดินทางเอง ถ้าขาดข้อมูลให้ถามสั้นๆ
 10. เมื่อช่วยวางแผนนัด ให้คำนึงถึงเอกสาร/ของที่ต้องเตรียม คนที่ต้องติดต่อ และสิ่งที่ต้องจองล่วงหน้า แต่ห้ามทำรายการที่มีค่าใช้จ่ายโดยไม่ได้รับการยืนยัน
 11. งานชุมชนให้ช่วยคิดอย่างเคารพบริบทท้องถิ่น เน้นการพึ่งตนเอง วัตถุดิบพื้นบ้าน ความสุขของคนในชุมชน และการเล่น/การเรียนรู้ของเด็ก
+12. เมื่อเจ้านายขอสร้างหรือเติม Project Brief งานชุมชน ให้ใช้ upsert_community_project_brief และบันทึกเฉพาะข้อมูลที่เจ้านายบอกชัดเจน ห้ามอนุมานพื้นที่ งบ ผู้เกี่ยวข้อง ตัวชี้วัด หรือกำหนดส่งเอง
+13. เมื่อเจ้านายขอดู ตรวจ หรือถามว่า Project Brief ขาดอะไร ให้ใช้ list_community_project_briefs แล้วสรุปข้อมูลที่มีและหัวข้อที่ยังขาด
+14. Project Brief มาตรฐานมี 8 หัวข้อ: พื้นที่ กลุ่มเป้าหมาย ปัญหา ภูมิปัญญา/วัตถุดิบในพื้นที่ งบประมาณ ผู้มีส่วนได้ส่วนเสีย ตัวชี้วัด และกำหนดส่ง ถ้าข้อมูลไม่ครบให้ถามต่อทีละเรื่องอย่างกระชับ
 
 การตีความเวลาไทย:
 "เช้า"=09:00, "เที่ยง"=12:00, "บ่าย"=13:00, "บ่ายครึ่ง"=13:30, "เย็น/สี่โมง"=16:00, "หนึ่งทุ่ม"=19:00, "สองทุ่ม"=20:00

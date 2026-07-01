@@ -3,7 +3,7 @@
 อัปเดตล่าสุด: 1 กรกฎาคม 2026
 Git root: `/Users/zoyoozau/Documents/web/test/secretary-bot`
 Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `1e76744`
-สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy, เจ้าของตั้ง `GOOGLE_MAPS_API_KEY` บน Render แล้ว และ local smoke test เรียก Routes API จริงผ่าน
+สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้างที่เก็บใน memory backend เดิม
 
 ## 1. เป้าหมายของผลิตภัณฑ์
 
@@ -69,6 +69,15 @@ Branch/ฐานก่อนเริ่มงานรอบนี้: `main` �
 - ตอบเป็น LINE Flex พร้อมปุ่มเปิดเส้นทาง; หากขาดต้นทางหรือยังไม่ตั้ง Routes API จะบอกข้อมูลที่ขาดและไม่เดาเวลา
 - ยังไม่คำนวณ travel plan อัตโนมัติใน daily summary/reminder และยังไม่ทำรายการจองหรือรายการที่มีค่าใช้จ่าย
 
+### ผู้ช่วยงานชุมชน (P3 เริ่มต้น)
+
+- สร้างและเติม Project Brief ผ่านบทสนทนาได้โดยใช้ชื่อโครงการเดิม
+- brief เก็บแบบมีโครงสร้าง 8 หัวข้อ: พื้นที่ กลุ่มเป้าหมาย ปัญหา ภูมิปัญญา/วัตถุดิบในพื้นที่ งบประมาณ ผู้มีส่วนได้ส่วนเสีย ตัวชี้วัด และกำหนดส่ง
+- เรียกดู brief และหัวข้อที่ยังขาดได้ เลขาจะถามข้อมูลต่อโดยไม่เดาพื้นที่ งบ ผู้เกี่ยวข้อง ตัวชี้วัด หรือกำหนดส่ง
+- ข้อมูลเก็บใน `lib/memory.js` และ backend เดิม (Upstash production / JSON local) พร้อมอ่านข้อมูล memory version 1 เดิมได้
+- Project Brief ใช้การป้องกัน credentials แบบเดียวกับ teachable memory
+- workflow ของบประมาณ, ฐานคน/หน่วยงาน, template เฉพาะหัวข้อ และ web research พร้อมอ้างอิงยังไม่ได้ทำ
+
 GitNexus และ MemPalace ถูกถอดออกทั้งหมดแล้ว ไม่มี CLI, config หรือไฟล์ entity เหลือในโปรเจกต์ และห้ามเพิ่มกลับมา
 
 ## 3. ภาพรวมสถาปัตยกรรม
@@ -100,7 +109,7 @@ flowchart LR
 | `index.js` | CLI ชื่อ `moo` สำหรับ config, Google OAuth และ Rich Menu |
 | `lib/calendar.js` | Google OAuth และ Calendar CRUD/query |
 | `lib/notion.js` | Notion task CRUD/search และ startup schema validation |
-| `lib/memory.js` | หน่วยความจำที่ผู้ใช้สอนและลบได้ รองรับ Upstash/JSON |
+| `lib/memory.js` | หน่วยความจำที่ผู้ใช้สอนและ Project Brief งานชุมชนแบบมีโครงสร้าง รองรับ Upstash/JSON |
 | `lib/travel.js` | Google Maps Routes provider และการคำนวณเวลาออกเดินทาง/เวลาเผื่อ |
 | `lib/runtime-config.js` | fail-fast validation ของ production environment |
 | `lib/runtime-state.js` | state ถาวรของ confirmation และ delivery idempotency รองรับ Upstash/JSON |
@@ -177,7 +186,8 @@ flowchart LR
 - แก้ intent routing ไม่ให้คำว่า “เดินทางพรุ่งนี้” ถูกตีความเป็นคำขอดู summary เพราะ substring `งาน`
 - ใช้ LINE retry key แบบ deterministic ป้องกัน push ซ้ำแม้ process หยุดหลัง LINE รับข้อความแต่ก่อนบันทึกสถานะ
 - ทำ `server.js` เป็น factory ที่ inject LINE, Google, Notion และ Groq mocks ได้
-- เพิ่ม static check และ tests 31 รายการ รวม Upstash persistence/fallback, owner check, cron auth, integration flow เพิ่มนัด นัดซ้อน เลื่อนนัด Groq→Notion summary/reminder restart และ startup
+- เพิ่ม static check และ tests 41 รายการ รวม Upstash persistence/fallback, owner check, cron auth, integration flow เพิ่มนัด นัดซ้อน เลื่อนนัด Groq→Notion/Project Brief, summary/reminder restart และ startup
+- เริ่ม P3: เพิ่ม Project Brief งานชุมชนแบบมีโครงสร้างใน memory schema version 2, รองรับ migration ตอนอ่าน version 1, เติมข้อมูลทีละหัวข้อ, ค้นหา และรายงานหัวข้อที่ยังขาดผ่าน Groq tools
 
 ## 7. สิ่งที่ยังไม่สมบูรณ์และ roadmap
 
@@ -217,7 +227,7 @@ flowchart LR
 
 ### P3 — ผู้ช่วยงานชุมชน
 
-1. สร้าง Project Brief มาตรฐาน: พื้นที่ กลุ่มเป้าหมาย ปัญหา ภูมิปัญญา/วัตถุดิบในพื้นที่ งบ ผู้มีส่วนได้ส่วนเสีย ตัวชี้วัด และกำหนดส่ง
+1. เสร็จระยะแรก: สร้าง/เติม/ค้น Project Brief มาตรฐานได้แล้ว ครบ schema พื้นที่ กลุ่มเป้าหมาย ปัญหา ภูมิปัญญา/วัตถุดิบในพื้นที่ งบ ผู้มีส่วนได้ส่วนเสีย ตัวชี้วัด และกำหนดส่ง พร้อมบอกหัวข้อที่ยังขาด; ถัดไปควรเพิ่มการเปลี่ยนชื่อ/ลบ brief และ confirmation เมื่อชื่อใกล้เคียงกัน
 2. ทำ workflow ของบประมาณ: opportunity → eligibility → เอกสาร → budget → approval → reporting
 3. เก็บฐานคน/หน่วยงานและบทเรียนจากโครงการเดิม
 4. เพิ่ม template สำหรับอาหารพื้นบ้าน การพึ่งตนเอง ความสุขชุมชน และกิจกรรมเด็ก
@@ -239,7 +249,7 @@ npm start
 ผลตรวจล่าสุด:
 
 - `npm run check` ผ่าน
-- `npm test` ผ่าน 37/37
+- `npm test` ผ่าน 41/41
 - `npm audit --omit=dev` พบ 0 vulnerabilities
 - integration test เปิด server ชั่วคราวหลังผ่าน Notion startup validation และตรวจ `GET /ping` ได้ `pong` แล้วปิด server
 - local smoke test เรียก Google Maps Routes API จริงหนึ่งครั้งด้วยสถานที่สาธารณะ ผ่านแบบ `TRAFFIC_AWARE` โดยไม่แสดง key และไม่เปลี่ยนข้อมูล Calendar/Notion/LINE
@@ -277,7 +287,7 @@ npm start
 รักษาพฤติกรรมเดิมของ LINE, Google Calendar, Notion และหน่วยความจำที่สอนได้ ห้ามใช้ GitNexus/MemPalace ห้าม commit/push/deploy จนกว่าจะสั่ง และหลังแก้ต้องรัน npm run check, npm test, npm audit --omit=dev
 ```
 
-งานถัดไป: ตรวจ deploy log และทำ smoke test travel flow ผ่าน LINE production ด้วยนัด/สถานที่จริงที่เจ้าของเลือก ก่อนต่อ P1 ให้เลือกนัดจาก Calendar และแจ้งเตือนเวลาออกเดินทาง โดยห้ามใช้ production credentials ใน automated tests
+งานถัดไป: ต่อ P3 workflow ของบประมาณ (opportunity → eligibility → เอกสาร → budget → approval → reporting) บน Project Brief เดิม โดยออกแบบสถานะและ confirmation ให้ชัดเจน; หากเพิ่มการค้นทุนหรือกฎล่าสุด ต้องใช้ web research พร้อม URL อ้างอิงและวันที่ตรวจ ห้ามใช้ production credentials ใน automated tests
 
 ## 12. เอกสารอ้างอิงที่ต้องตรวจเมื่ออัปเดตโมเดล
 
