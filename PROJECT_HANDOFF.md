@@ -2,8 +2,8 @@
 
 อัปเดตล่าสุด: 1 กรกฎาคม 2026
 Git root: `/Users/zoyoozau/Documents/web/test/secretary-bot`
-Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `1e76744`
-สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้างที่เก็บใน memory backend เดิม
+Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `e7b6fa2`
+สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้าง; เพิ่มการแยกงานค้าง Notion ตามผู้ใช้ LINE แบบ opt-in ในรอบนี้
 
 ## 1. เป้าหมายของผลิตภัณฑ์
 
@@ -22,7 +22,8 @@ Branch/ฐานก่อนเริ่มงานรอบนี้: `main` �
 ### LINE
 
 - รับ text, audio, image และ postback จาก Flex Message
-- จำกัดคำสั่งที่เปลี่ยนข้อมูลไว้เฉพาะ `LINE_USER_ID` ของเจ้าของบอท
+- จำกัดคำสั่ง Calendar, memory และการจัดการ Notion ทั่วไปไว้เฉพาะ `LINE_USER_ID` ของเจ้าของบอท
+- รองรับ `LINE_NOTION_USER_MAP` แบบ opt-in เพื่อให้ผู้ใช้ LINE ที่ระบุถามงานค้างของตัวเองและกด Done ได้ โดยไม่เปิดสิทธิ์ Calendar, memory หรือคำสั่งอื่น
 - ตอบเป็น persona เลขาผู้หญิง สุภาพ กระชับ ใช้ `ค่ะ/คะ`
 - มี Flex Message สำหรับสรุปงาน นัดหมาย การเตือน นัดซ้อน เวลาว่าง และผลการบันทึก
 
@@ -40,6 +41,7 @@ Branch/ฐานก่อนเริ่มงานรอบนี้: `main` �
 
 - เพิ่ม ค้นหา แก้ไข ลบ และปิดงาน
 - แสดงงานค้างในสรุปประจำวัน
+- คำถามงานค้างจากผู้ใช้ที่ map ไว้จะกรอง `Author` แบบตรงตัว จึงไม่เห็นหรือปิดงานของผู้ใช้อื่น; หากไม่ตั้ง map พฤติกรรมเจ้าของคนเดียวยังเหมือนเดิม
 - เตือนก่อนเวลางาน 5 นาทีและเมื่อถึงเวลา
 - จะไม่ปิดงานเป็น Done อัตโนมัติอีกต่อไป เจ้าของต้องกด `เสร็จแล้ว`
 
@@ -131,6 +133,7 @@ flowchart LR
 | `LINE_CHANNEL_ACCESS_TOKEN` | ใช่ | LINE reply/push |
 | `LINE_CHANNEL_SECRET` | ใช่ | ตรวจลายเซ็น webhook |
 | `LINE_USER_ID` | ใช่ | เจ้าของที่อนุญาตให้สั่งงานและรับ push |
+| `LINE_NOTION_USER_MAP` | ไม่ | JSON object ที่ map LINE user ID ไปยังค่า `Author` ใน Notion แบบตรงตัว; ผู้ใช้ที่เพิ่มมามีสิทธิ์เฉพาะดู/ปิดงานของตัวเอง |
 | `GROQ_API_KEY` | ใช่สำหรับ AI | chat, voice, image |
 | `GROQ_TEXT_MODELS` | แนะนำ | fallback list คั่นด้วย comma |
 | `GROQ_VISION_MODEL` | แนะนำ | โมเดลวิเคราะห์รูป |
@@ -186,8 +189,9 @@ flowchart LR
 - แก้ intent routing ไม่ให้คำว่า “เดินทางพรุ่งนี้” ถูกตีความเป็นคำขอดู summary เพราะ substring `งาน`
 - ใช้ LINE retry key แบบ deterministic ป้องกัน push ซ้ำแม้ process หยุดหลัง LINE รับข้อความแต่ก่อนบันทึกสถานะ
 - ทำ `server.js` เป็น factory ที่ inject LINE, Google, Notion และ Groq mocks ได้
-- เพิ่ม static check และ tests 41 รายการ รวม Upstash persistence/fallback, owner check, cron auth, integration flow เพิ่มนัด นัดซ้อน เลื่อนนัด Groq→Notion/Project Brief, summary/reminder restart และ startup
+- เพิ่ม static check และ tests 46 รายการ รวม Upstash persistence/fallback, owner check, multi-user Notion isolation, cron auth, integration flow เพิ่มนัด นัดซ้อน เลื่อนนัด Groq→Notion/Project Brief, summary/reminder restart และ startup
 - เริ่ม P3: เพิ่ม Project Brief งานชุมชนแบบมีโครงสร้างใน memory schema version 2, รองรับ migration ตอนอ่าน version 1, เติมข้อมูลทีละหัวข้อ, ค้นหา และรายงานหัวข้อที่ยังขาดผ่าน Groq tools
+- เพิ่ม multi-user Notion backlog แบบ opt-in ผ่าน `LINE_NOTION_USER_MAP`: กรอง query ที่ Notion ด้วย `Author`, ไม่ส่ง Calendar ของเจ้าของให้ผู้ใช้ที่ map และตรวจ ownership ซ้ำก่อนกด Done
 
 ## 7. สิ่งที่ยังไม่สมบูรณ์และ roadmap
 
@@ -249,7 +253,7 @@ npm start
 ผลตรวจล่าสุด:
 
 - `npm run check` ผ่าน
-- `npm test` ผ่าน 41/41
+- `npm test` ผ่าน 46/46
 - `npm audit --omit=dev` พบ 0 vulnerabilities
 - integration test เปิด server ชั่วคราวหลังผ่าน Notion startup validation และตรวจ `GET /ping` ได้ `pong` แล้วปิด server
 - local smoke test เรียก Google Maps Routes API จริงหนึ่งครั้งด้วยสถานที่สาธารณะ ผ่านแบบ `TRAFFIC_AWARE` โดยไม่แสดง key และไม่เปลี่ยนข้อมูล Calendar/Notion/LINE
@@ -261,6 +265,8 @@ npm start
 - LINE webhook ควรชี้มาที่ `POST /webhook`
 - `GET /ping` เป็น health/keep-alive endpoint สาธารณะและไม่เปลี่ยนข้อมูล
 - `GET /trigger-summary` เปลี่ยนข้อมูลภายนอก (ส่ง LINE push) และ production ต้องส่ง header `x-cron-secret`
+- หากต้องการเปิดงานค้างให้หลายคน ให้ตั้ง `LINE_NOTION_USER_MAP` เป็น JSON เช่น LINE user ID → ชื่อที่ใช้ใน `Author`; งานเดิมใน Notion ต้องมีค่า `Author` ตรงกับชื่อที่ map ทุกตัวอักษร
+- daily summary และ reminder อัตโนมัติยัง push ไป `LINE_USER_ID` เจ้าของตามเดิม; multi-user รอบนี้ครอบคลุมการถามงานค้างและกด Done จากบทสนทนาเท่านั้น
 - มีทั้ง internal node-cron เวลา 08:00 และ GitHub Action เวลาเดียวกัน; Upstash state กับ LINE retry key ป้องกัน summary/reminder ซ้ำหลัง restart
 - เจ้าของใช้ external ping ทุกนาทีเพื่อไม่ให้ Render Free sleep; workflow ใน repo ping ทุก 10 นาทีด้วย
 - Render Free ยังอาจ restart ได้ทุกเมื่อและไม่มี SLA แต่ memory/confirmation จะไม่หายเพราะอยู่ใน Upstash

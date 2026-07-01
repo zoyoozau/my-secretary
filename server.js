@@ -3,7 +3,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { middleware, messagingApi } = require('@line/bot-sdk');
 const cron = require('node-cron');
-const { getConfig } = require('./lib/config');
+const { getConfig, parseLineNotionUserMap } = require('./lib/config');
 const calendarService = require('./lib/calendar');
 const notionService = require('./lib/notion');
 const memoryService = require('./lib/memory');
@@ -85,8 +85,25 @@ function isScheduleSummaryRequest(message) {
     !hasAddVerb && !hasTimePattern && !hasTravelPlanningIntent(message);
 }
 
+function isPendingNotionTaskRequest(message) {
+  return /งานค้าง|รายการงาน|งานที่ยังไม่เสร็จ/.test(message) &&
+    !/เพิ่ม|จด|ลง|บันทึก|แก้|ลบ/.test(message);
+}
+
 if (!config || !config.channelAccessToken || !config.channelSecret || !config.userId) {
   throw new Error('Missing LINE configuration (Token, Secret, or User ID).');
+}
+
+const lineNotionUserMap = parseLineNotionUserMap(config.lineNotionUserMap);
+
+function getLineUserAccess(sourceUserId) {
+  const isOwner = sourceUserId === config.userId;
+  const hasNotionMapping = Object.prototype.hasOwnProperty.call(lineNotionUserMap, sourceUserId);
+  return {
+    authorized: isOwner || hasNotionMapping,
+    isOwner,
+    notionAuthor: hasNotionMapping ? lineNotionUserMap[sourceUserId] : null
+  };
 }
 
 const groqTools = [
@@ -351,11 +368,13 @@ function takePendingCalendarCreate(id) {
 }
 
 const tools = {
-  get_schedule_summary: async (args) => {
+  get_schedule_summary: async (args, requestContext = {}) => {
     try {
       console.log('[TOOL]: get_schedule_summary', args);
       const targetDate = parseISO(args.date);
-      const data = await getDailySummaryData(targetDate);
+      const data = await getDailySummaryData(targetDate, {
+        notionAuthor: requestContext.notionAuthor
+      });
       
       const dayNames = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."];
       const monthNames = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
@@ -524,14 +543,16 @@ const tools = {
       return { success: false, error: `Calendar API Error: ${error.message}` };
     }
   },
-  add_notion_task: async (args) => {
+  add_notion_task: async (args, requestContext = {}) => {
     try {
       console.log('[TOOL]: add_notion_task (Smart Check)', args);
       const { title, description, priority, startTime, force, creator, remind } = args;
 
       // Smart Check: Existing Task Detection
       if (!force) {
-        const existingTasks = await listPendingNotionTasks();
+        const existingTasks = await listPendingNotionTasks(
+          requestContext.notionAuthor ? { author: requestContext.notionAuthor } : undefined
+        );
         const duplicate = existingTasks.find(t => 
           t.title.toLowerCase().includes(title.toLowerCase()) || 
           title.toLowerCase().includes(t.title.toLowerCase())
@@ -547,7 +568,8 @@ const tools = {
         }
       }
 
-      const result = await addNotionTask(title, description, priority, startTime, creator, remind);
+      const notionAuthor = requestContext.notionAuthor || creator;
+      const result = await addNotionTask(title, description, priority, startTime, notionAuthor, remind);
       const timeStr = startTime ? formatInTimeZone(parseISO(startTime), 'Asia/Bangkok', 'HH:mm') : null;
       const flexSuccess = createSuccessFlex(title, 'notion', { time: timeStr, url: result.url });
 
@@ -556,9 +578,11 @@ const tools = {
       return { success: false, error: "Notion error: " + error.message };
     }
   },
-  list_pending_notion_tasks: async () => {
+  list_pending_notion_tasks: async (_args, requestContext = {}) => {
     try {
-      const tasks = await listPendingNotionTasks();
+      const tasks = await listPendingNotionTasks(
+        requestContext.notionAuthor ? { author: requestContext.notionAuthor } : undefined
+      );
       return { success: true, tasks };
     } catch (error) {
       return { success: false, error: error.message };
@@ -705,7 +729,7 @@ async function transcribeAudio(audioBuffer) {
   }
 }
 
-async function callGroq(prompt, systemInstruction = "", useTools = false) {
+async function callGroq(prompt, systemInstruction = "", useTools = false, requestContext = {}) {
   if (!config.groqApiKey) {
     console.warn('[AI WARNING]: Groq API Key is missing.');
     return null;
@@ -786,7 +810,7 @@ async function callGroq(prompt, systemInstruction = "", useTools = false) {
 
         const tool = tools[functionName];
         const result = tool
-          ? await tool(functionArgs)
+          ? await tool(functionArgs, requestContext)
           : { success: false, error: `Unknown tool: ${functionName}` };
         console.log(`[TOOL RESULT]: (Summarized for AI)`);
 
@@ -875,6 +899,14 @@ const contentClient = options.lineContentClient || new messagingApi.MessagingApi
 
 const webhookMiddleware = options.webhookMiddleware || middleware(lineConfig);
 
+function replyAccessDenied(event, text = 'ขออภัยค่ะ บอทนี้เป็นผู้ช่วยส่วนตัวและยังไม่เปิดให้ผู้ใช้อื่นค่ะ') {
+  if (!event.replyToken || (event.type !== 'message' && event.type !== 'postback')) return;
+  return client.replyMessage({
+    replyToken: event.replyToken,
+    messages: [{ type: 'text', text }]
+  });
+}
+
 app.post('/webhook', webhookMiddleware, (req, res) => {
   res.sendStatus(200);
   req.body.events.forEach(event => {
@@ -884,25 +916,40 @@ app.post('/webhook', webhookMiddleware, (req, res) => {
 
 async function handleEvent(event) {
   const sourceUserId = event.source && event.source.userId;
-  if (!sourceUserId || sourceUserId !== config.userId) {
+  const access = getLineUserAccess(sourceUserId);
+  if (!sourceUserId || !access.authorized) {
     console.warn('[SECURITY]: Ignored event from an unauthorized LINE user.');
-    if (event.replyToken && (event.type === 'message' || event.type === 'postback')) {
-      return client.replyMessage({
-        replyToken: event.replyToken,
-        messages: [{ type: 'text', text: 'ขออภัยค่ะ บอทนี้เป็นผู้ช่วยส่วนตัวและยังไม่เปิดให้ผู้ใช้อื่นค่ะ' }]
-      });
-    }
-    return;
+    return replyAccessDenied(event);
   }
 
   if (event.type === 'postback') {
-    return handlePostbackEvent(event);
+    const action = new URLSearchParams(event.postback.data).get('action');
+    if (!access.isOwner && action !== 'done_task') {
+      return replyAccessDenied(event, 'บัญชีนี้ดูและปิดได้เฉพาะงาน Notion ของตัวเองค่ะ');
+    }
+    return handlePostbackEvent(event, access);
   }
 
   if (event.type !== 'message') return;
 
+  if (!access.isOwner) {
+    if (event.message.type === 'text') {
+      const userMessage = event.message.text.trim();
+      if (isPendingNotionTaskRequest(userMessage)) {
+        return replySummary(event.replyToken, userMessage, {
+          notionAuthor: access.notionAuthor,
+          includeCalendar: false
+        });
+      }
+    }
+    if (event.message.type === 'audio') {
+      return handleAudioEvent(event, { ...access, includeCalendar: false });
+    }
+    return replyAccessDenied(event, 'บัญชีนี้ถามและปิดได้เฉพาะงานค้าง Notion ของตัวเองค่ะ');
+  }
+
   if (event.message.type === 'audio') {
-    return handleAudioEvent(event);
+    return handleAudioEvent(event, access);
   }
 
   if (event.message.type === 'image') {
@@ -923,7 +970,7 @@ async function handleEvent(event) {
 
     if (isScheduleSummaryRequest(userMessage)) {
       try {
-        await replySummary(event.replyToken, userMessage);
+        await replySummary(event.replyToken, userMessage, access);
         return;
       } catch (err) {
         console.error('replySummary critical error:', err);
@@ -933,11 +980,11 @@ async function handleEvent(event) {
     }
 
     // General questions including "What's on for tomorrow/today" goes through AI with tools
-    return replyWithAI(event.replyToken, userMessage, userProfile);
+    return replyWithAI(event.replyToken, userMessage, userProfile, access);
   }
 }
 
-async function handleAudioEvent(event) {
+async function handleAudioEvent(event, access = getLineUserAccess(event.source && event.source.userId)) {
   try {
     console.log('--- PROCESSING AUDIO MESSAGE ---');
     const stream = await contentClient.getMessageContent(event.message.id);
@@ -951,6 +998,16 @@ async function handleAudioEvent(event) {
     const transcription = await transcribeAudio(buffer);
     if (transcription) {
       console.log(`[STT]: ${transcription}`);
+
+      if (!access.isOwner) {
+        if (isPendingNotionTaskRequest(transcription)) {
+          return replySummary(event.replyToken, transcription, {
+            notionAuthor: access.notionAuthor,
+            includeCalendar: false
+          });
+        }
+        return replyAccessDenied(event, 'บัญชีนี้ถามและปิดได้เฉพาะงานค้าง Notion ของตัวเองค่ะ');
+      }
       
       let userProfile = { displayName: 'เจ้านาย (ไม่ระบุชื่อ)' };
       try {
@@ -958,14 +1015,14 @@ async function handleAudioEvent(event) {
       } catch (e) {}
 
       if (isScheduleSummaryRequest(transcription)) {
-        return replySummary(event.replyToken, transcription).catch(err => {
+        return replySummary(event.replyToken, transcription, access).catch(err => {
           console.error('replySummary error (Audio):', err);
-          return replyWithAI(event.replyToken, transcription, userProfile);
+          return replyWithAI(event.replyToken, transcription, userProfile, access);
         });
       }
 
       // Treat transcription as text message
-      return replyWithAI(event.replyToken, transcription, userProfile);
+      return replyWithAI(event.replyToken, transcription, userProfile, access);
     } else {
       return client.replyMessage({
         replyToken: event.replyToken,
@@ -981,7 +1038,7 @@ async function handleAudioEvent(event) {
   }
 }
 
-async function handlePostbackEvent(event) {
+async function handlePostbackEvent(event, access = getLineUserAccess(event.source && event.source.userId)) {
   const data = new URLSearchParams(event.postback.data);
   const action = data.get('action');
 
@@ -1015,6 +1072,13 @@ async function handlePostbackEvent(event) {
   if (action === 'done_task') {
     const pageId = data.get('id');
     try {
+      if (!access.isOwner) {
+        const ownTasks = await listPendingNotionTasks({ author: access.notionAuthor });
+        if (!ownTasks.some(task => task.id === pageId)) {
+          console.warn('[SECURITY]: Refused Notion update outside the mapped author.');
+          return replyAccessDenied(event, 'ขออภัยค่ะ บัญชีนี้ปิดได้เฉพาะงาน Notion ของตัวเองค่ะ');
+        }
+      }
       await updateNotionTask(pageId, { status: 'Done' });
       return client.replyMessage({
         replyToken: event.replyToken,
@@ -1216,18 +1280,21 @@ async function handleImageEvent(event) {
   }
 }
 
-async function getDailySummaryData(targetDate = clock()) {
+async function getDailySummaryData(targetDate = clock(), options = {}) {
+  const { notionAuthor = null, includeCalendar = true } = options;
   let notionTasks = [];
   let calendarEvents = [];
   
   try {
-    if (config.notionApiKey && config.notionDatabaseId) notionTasks = await listPendingNotionTasks();
+    if (config.notionApiKey && config.notionDatabaseId) {
+      notionTasks = await listPendingNotionTasks(notionAuthor ? { author: notionAuthor } : undefined);
+    }
   } catch (e) {
     console.error('Error fetching Notion tasks:', e.message);
   }
 
   try {
-    if (config.googleTokens) {
+    if (includeCalendar && config.googleTokens) {
       const range = getBangkokDayRange(targetDate);
       calendarEvents = await listEvents({
         timeMin: range.timeMin,
@@ -1253,7 +1320,7 @@ async function getDailySummaryData(targetDate = clock()) {
   return { notionTaskList, calendarData, rawNotionTasks: notionTasks, rawCalendarEvents: calendarEvents };
 }
 
-async function replySummary(replyToken, userMessage) {
+async function replySummary(replyToken, userMessage, requestContext = {}) {
   const now = clock();
   const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
   
@@ -1292,7 +1359,10 @@ async function replySummary(replyToken, userMessage) {
     dateLabel = "พรุ่งนี้";
   }
 
-  const data = await getDailySummaryData(targetDate);
+  const data = await getDailySummaryData(targetDate, {
+    notionAuthor: requestContext.notionAuthor,
+    includeCalendar: requestContext.includeCalendar !== false
+  });
   const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
   
   const systemInstruction = "คุณคือเลขาส่วนตัวผู้หญิง (เลขาหมู) สุภาพ กระชับ ใจดี ตอบเป็นภาษาไทยและลงท้ายด้วย ค่ะ/คะ เสมอ";
@@ -1312,7 +1382,7 @@ async function replySummary(replyToken, userMessage) {
   return client.replyMessage({ replyToken, messages: [flexMessage] });
 }
 
-async function replyWithAI(replyToken, userMessage, userProfile) {
+async function replyWithAI(replyToken, userMessage, userProfile, requestContext = {}) {
   const now = clock();
   const bangkokTime = formatInTimeZone(now, 'Asia/Bangkok', 'yyyy-MM-dd HH:mm:ss');
   
@@ -1373,7 +1443,7 @@ ${travelOriginContext}
 เวลาปัจจุบัน: ${bangkokTime}
 ปีปัจจุบัน: ${now.getFullYear()} (พ.ศ. ${now.getFullYear() + 543})`;
 
-  const groqResult = await callGroq(userMessage, systemInstruction, true);
+  const groqResult = await callGroq(userMessage, systemInstruction, true, requestContext);
   if (groqResult) {
     const messages = [];
     if (groqResult.flexMessages && groqResult.flexMessages.length > 0) {

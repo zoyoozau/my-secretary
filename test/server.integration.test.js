@@ -36,20 +36,20 @@ function createLineMock() {
   };
 }
 
-function textEvent(text, replyToken = 'reply-token') {
+function textEvent(text, replyToken = 'reply-token', userId = OWNER) {
   return {
     type: 'message',
     replyToken,
-    source: { userId: OWNER },
+    source: { userId },
     message: { type: 'text', text }
   };
 }
 
-function postbackEvent(data, params = undefined, replyToken = 'postback-token') {
+function postbackEvent(data, params = undefined, replyToken = 'postback-token', userId = OWNER) {
   return {
     type: 'postback',
     replyToken,
-    source: { userId: OWNER },
+    source: { userId },
     postback: { data, params }
   };
 }
@@ -132,6 +132,75 @@ test('rejects non-owner LINE events without mutating Calendar', async (t) => {
 
   assert.equal(createCalls, 0);
   assert.match(line.replies[0].messages[0].text, /ผู้ช่วยส่วนตัว/);
+});
+
+test('mapped LINE users see only pending Notion tasks matching their Author', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  const requestedAuthors = [];
+  let calendarCalls = 0;
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    config: {
+      ...BASE_CONFIG,
+      notionApiKey: 'notion-key',
+      notionDatabaseId: 'notion-database',
+      googleTokens: { access_token: 'calendar-token' },
+      lineNotionUserMap: { 'line-a': 'เอ', 'line-b': 'บี' }
+    },
+    services: {
+      listPendingNotionTasks: async options => {
+        requestedAuthors.push(options.author);
+        return [{
+          id: `task-${options.author}`,
+          title: `งานของ${options.author}`,
+          priority: 'Medium',
+          url: 'https://notion.test/task'
+        }];
+      },
+      listEvents: async () => {
+        calendarCalls++;
+        return [];
+      }
+    }
+  });
+
+  await bot.handleEvent(textEvent('งานค้างของฉันมีอะไรบ้าง', 'reply-a', 'line-a'));
+  await bot.handleEvent(textEvent('ขอดูงานที่ยังไม่เสร็จ', 'reply-b', 'line-b'));
+
+  assert.deepEqual(requestedAuthors, ['เอ', 'บี']);
+  assert.equal(calendarCalls, 0);
+  assert.match(JSON.stringify(line.replies[0]), /งานของเอ/);
+  assert.doesNotMatch(JSON.stringify(line.replies[0]), /งานของบี/);
+  assert.match(JSON.stringify(line.replies[1]), /งานของบี/);
+});
+
+test('mapped LINE users cannot complete another Author task by forging a postback', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  const updated = [];
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    config: { ...BASE_CONFIG, lineNotionUserMap: { 'line-a': 'เอ' } },
+    services: {
+      listPendingNotionTasks: async options => {
+        assert.equal(options.author, 'เอ');
+        return [{ id: 'task-a' }];
+      },
+      updateNotionTask: async (...args) => updated.push(args)
+    }
+  });
+
+  await bot.handleEvent(postbackEvent('action=done_task&id=task-b', undefined, 'forged', 'line-a'));
+  await bot.handleEvent(postbackEvent('action=done_task&id=task-a', undefined, 'own', 'line-a'));
+
+  assert.deepEqual(updated, [['task-a', { status: 'Done' }]]);
+  assert.match(line.replies[0].messages[0].text, /เฉพาะงาน Notion ของตัวเอง/);
+  assert.match(line.replies[1].messages[0].text, /Done/);
 });
 
 test('conflict confirmation survives a bot restart before creating the event', async (t) => {
