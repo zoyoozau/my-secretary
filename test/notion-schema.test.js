@@ -137,13 +137,16 @@ test('treats the unused In Progress status as a startup warning', async () => {
   assert.deepEqual(result.warnings, ['"Status" is missing optional options: In Progress']);
 });
 
-test('filters by LINE identity and migrates matching legacy Author tasks', async () => {
-  let query;
+test('filters by LINE identity with separate legacy query and migrates matching Author tasks', async () => {
+  const queryCalls = [];
   const updates = [];
   const client = {
     databases: {
       query: async args => {
-        query = args;
+        queryCalls.push(args);
+        if (queryCalls.length === 1) {
+          return { results: [] };
+        }
         return {
           results: [{
             id: 'task-a',
@@ -174,22 +177,21 @@ test('filters by LINE identity and migrates matching legacy Author tasks', async
     config: { notionDatabaseId: 'test-database' }
   });
 
-  assert.deepEqual(query.filter, {
-    and: [
-      { property: 'Status', select: { does_not_equal: 'Done' } },
-      {
-        or: [
-          { property: 'LINE User ID', rich_text: { equals: 'line-a' } },
-          {
-            and: [
-              { property: 'LINE User ID', rich_text: { is_empty: true } },
-              { property: 'Author', rich_text: { equals: 'เอ' } }
-            ]
-          }
-        ]
-      }
-    ]
-  });
+  assert.deepEqual(queryCalls.map(call => call.filter), [
+    {
+      and: [
+        { property: 'Status', select: { does_not_equal: 'Done' } },
+        { property: 'LINE User ID', rich_text: { equals: 'line-a' } }
+      ]
+    },
+    {
+      and: [
+        { property: 'Status', select: { does_not_equal: 'Done' } },
+        { property: 'LINE User ID', rich_text: { is_empty: true } },
+        { property: 'Author', rich_text: { equals: 'เอ' } }
+      ]
+    }
+  ]);
   assert.equal(tasks[0].author, 'เอ');
   assert.equal(tasks[0].lineUserId, 'line-a');
   assert.deepEqual(updates, [{
@@ -201,11 +203,11 @@ test('filters by LINE identity and migrates matching legacy Author tasks', async
 });
 
 test('searches Notion tasks only inside the LINE identity', async () => {
-  let queryArgs;
+  const queryCalls = [];
   const client = {
     databases: {
       query: async args => {
-        queryArgs = args;
+        queryCalls.push(args);
         return { results: [] };
       }
     }
@@ -218,20 +220,19 @@ test('searches Notion tasks only inside the LINE identity', async () => {
     config: { notionDatabaseId: 'test-database' }
   });
 
-  assert.deepEqual(queryArgs.filter, {
-    and: [
-      { property: 'Task', title: { contains: 'เอกสาร' } },
-      {
-        or: [
-          { property: 'LINE User ID', rich_text: { equals: 'line-a' } },
-          {
-            and: [
-              { property: 'LINE User ID', rich_text: { is_empty: true } },
-              { property: 'Author', rich_text: { equals: 'เอ' } }
-            ]
-          }
-        ]
-      }
-    ]
-  });
+  assert.deepEqual(queryCalls.map(call => call.filter), [
+    {
+      and: [
+        { property: 'Task', title: { contains: 'เอกสาร' } },
+        { property: 'LINE User ID', rich_text: { equals: 'line-a' } }
+      ]
+    },
+    {
+      and: [
+        { property: 'Task', title: { contains: 'เอกสาร' } },
+        { property: 'LINE User ID', rich_text: { is_empty: true } },
+        { property: 'Author', rich_text: { equals: 'เอ' } }
+      ]
+    }
+  ]);
 });

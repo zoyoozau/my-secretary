@@ -198,6 +198,7 @@ flowchart LR
 - เปิด Calendar และ postback สำหรับนัดหมายให้ทุกผู้ใช้ใช้ฐานเดียวกัน; คำถามที่ระบุเฉพาะ “งานค้าง” ยังตอบเฉพาะงานของผู้ถามโดยไม่ปน Calendar
 - ปิดช่องข้ามผู้ใช้ของ Notion: search/update/delete/Done ตรวจ ownership ทุกบัญชีรวมถึง `LINE_USER_ID`; reminder งานส่งตรง `LINE User ID` ของเจ้าของงาน
 - สรุปอัตโนมัติที่ส่ง `LINE_USER_ID` แสดง Calendar กลางและเฉพาะงาน Notion ของบัญชีนั้น ไม่รวมงานของผู้ใช้อื่น
+- แก้ Notion query สำหรับ LINE identity + legacy `Author`: แยก query งานของ `LINE User ID` และงานเก่าที่ `LINE User ID` ว่างออกเป็นคนละ request เพื่อไม่ชน Notion API validation ของ nested compound filter ตอนเพิ่มงาน/ดูงานค้าง
 
 ## 7. สิ่งที่ยังไม่สมบูรณ์และ roadmap
 
@@ -261,6 +262,7 @@ npm start
 - `npm run check` ผ่าน
 - `npm test` ผ่าน 52/52
 - `npm audit --omit=dev` พบ 0 vulnerabilities
+- หลังแก้ Notion nested filter รอบนี้ รัน `npm run check`, `npm test` และ `npm audit --omit=dev` ผ่านทั้งหมด
 - integration test เปิด server ชั่วคราวหลังผ่าน Notion startup validation และตรวจ `GET /ping` ได้ `pong` แล้วปิด server
 - local smoke test เรียก Google Maps Routes API จริงหนึ่งครั้งด้วยสถานที่สาธารณะ ผ่านแบบ `TRAFFIC_AWARE` โดยไม่แสดง key และไม่เปลี่ยนข้อมูล Calendar/Notion/LINE
 - ยังไม่ได้ทดสอบ end-to-end travel flow ผ่าน LINE production; Google Calendar, Notion และ Groq ยังใช้ automated mocks เพื่อไม่เปลี่ยนข้อมูลภายนอกโดยไม่จำเป็น
