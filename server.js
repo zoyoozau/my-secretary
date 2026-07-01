@@ -1422,8 +1422,11 @@ async function start(port = runtimeEnv.PORT || 3000) {
     console.log(`[STARTUP]: Runtime state backend is ${runtimeStorage.backend}.`);
   }
   if (config.notionApiKey && config.notionDatabaseId) {
-    await validateNotionSchema({ config });
+    const notionSchema = await validateNotionSchema({ config });
     console.log('[STARTUP]: Notion schema is valid.');
+    for (const warning of notionSchema.warnings || []) {
+      console.warn(`[STARTUP WARNING]: Notion schema: ${warning}`);
+    }
   }
 
   await new Promise((resolve, reject) => {

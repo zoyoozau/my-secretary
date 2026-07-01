@@ -33,7 +33,7 @@ test('reports every missing, mistyped and incomplete Notion property', async () 
   const properties = validProperties();
   delete properties.Description;
   properties.Remind = { type: 'rich_text', rich_text: {} };
-  properties.Status.select.options = [{ name: 'To Do' }];
+  properties.Status.select.options = [{ name: 'In Progress' }];
   const client = { databases: { retrieve: async () => ({ properties }) } };
 
   await assert.rejects(
@@ -44,8 +44,22 @@ test('reports every missing, mistyped and incomplete Notion property', async () 
     error => {
       assert.match(error.message, /missing "Description" \(rich_text\)/);
       assert.match(error.message, /"Remind" must be checkbox/);
-      assert.match(error.message, /"Status" is missing options: In Progress, Done/);
+      assert.match(error.message, /"Status" is missing options: To Do, Done/);
       return true;
     }
   );
+});
+
+test('treats the unused In Progress status as a startup warning', async () => {
+  const properties = validProperties();
+  properties.Status.select.options = [{ name: 'To Do' }, { name: 'Done' }];
+  const client = { databases: { retrieve: async () => ({ properties }) } };
+
+  const result = await validateNotionSchema({
+    client,
+    config: { notionApiKey: 'test-key', notionDatabaseId: 'test-database' }
+  });
+
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.warnings, ['"Status" is missing optional options: In Progress']);
 });

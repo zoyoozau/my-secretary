@@ -1,9 +1,9 @@
 # Secretary Bot — Project Handoff
 
-อัปเดตล่าสุด: 30 มิถุนายน 2026
+อัปเดตล่าสุด: 1 กรกฎาคม 2026
 Git root: `/Users/zoyoozau/Documents/web/test/secretary-bot`
 Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `1e76744`
-สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว เจ้าของอนุญาต commit/push/deploy; เหลือตรวจ deploy logs และ smoke test
+สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว commit หลักถูก push; กำลังแก้ production validation ให้ schema ที่ไม่มี optional `In Progress` เริ่มระบบได้
 
 ## 1. เป้าหมายของผลิตภัณฑ์
 
@@ -132,7 +132,7 @@ flowchart LR
 | Property | Type | จำเป็นต่อ flow |
 |---|---|---:|
 | `Task` | Title | ใช่ |
-| `Status` | Select: `To Do`, `In Progress`, `Done` | ใช่ |
+| `Status` | Select: `To Do`, `Done`; แนะนำ `In Progress` | ใช่ (`In Progress` เป็น optional) |
 | `Priority` | Select: `Low`, `Medium`, `High` | ใช่ |
 | `Description` | Rich text | ใช่ในโค้ดปัจจุบัน |
 | `Author` | Rich text | ใช่ตอนสร้างงาน |
@@ -140,7 +140,7 @@ flowchart LR
 | `Date` | Date | ใช้กำหนดเวลาเตือน |
 | `Remind` | Checkbox | ใช้เปิด reminder |
 
-หาก schema หรือ select options ไม่ตรง startup จะหยุดพร้อมแจกแจง property/type/option ที่ต้องแก้ โดยไม่แสดง credentials
+หาก property/type หรือตัวเลือกที่ flow จำเป็นต้องใช้ไม่ตรง startup จะหยุดพร้อมแจกแจงสิ่งที่ต้องแก้ โดยไม่แสดง credentials; `In Progress` ที่ไม่มี flow อัตโนมัติใช้เป็นเพียง startup warning
 
 ## 6. การแก้ไขสำคัญในรอบนี้
 
@@ -164,7 +164,7 @@ flowchart LR
 - เพิ่ม Upstash Redis backend สำหรับ Render Free; confirmation ใช้ key ที่มี TTL และ consume แบบ atomic ส่วน local development ยังใช้ atomic JSON
 - ใช้ LINE retry key แบบ deterministic ป้องกัน push ซ้ำแม้ process หยุดหลัง LINE รับข้อความแต่ก่อนบันทึกสถานะ
 - ทำ `server.js` เป็น factory ที่ inject LINE, Google, Notion และ Groq mocks ได้
-- เพิ่ม static check และ tests 30 รายการ รวม Upstash persistence/fallback, owner check, cron auth, integration flow เพิ่มนัด นัดซ้อน เลื่อนนัด Groq→Notion summary/reminder restart และ startup
+- เพิ่ม static check และ tests 31 รายการ รวม Upstash persistence/fallback, owner check, cron auth, integration flow เพิ่มนัด นัดซ้อน เลื่อนนัด Groq→Notion summary/reminder restart และ startup
 
 ## 7. สิ่งที่ยังไม่สมบูรณ์และ roadmap
 
@@ -178,13 +178,13 @@ flowchart LR
 4. production fail fast หากขาด `CRON_SECRET`, persistent backend หรือ integration config ตั้งมาไม่ครบ
 5. รองรับ Render Free + Upstash โดยไม่ต้อง mount disk
 
-งานปฏิบัติการที่ยังต้องทำโดยเจ้าของระบบ:
+สถานะงานปฏิบัติการ:
 
-1. เจ้าของแจ้งว่าตั้ง `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` และ `CRON_SECRET` ที่ Render แล้ว แต่ยังไม่ได้ตรวจ runtime จริง
-2. ตั้ง `CRON_SECRET` ค่าเดียวกันใน GitHub Actions repository secret และตรวจ `SERVER_URL`
-3. commit/push/deploy โค้ดชุดนี้เมื่อเจ้าของสั่งโดยตรง
-4. ตรวจ deploy logs ว่าขึ้น `Memory storage backend is upstash`, `Runtime state backend is upstash` และ Notion schema valid
-5. ทำ smoke test ด้วย credentials จริง โดยตรวจ LINE owner check, สอน/เรียก memory, เพิ่ม/นัดซ้อน/เลื่อนนัด, Notion task, summary และ reminder
+1. Render มี `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` และ `CRON_SECRET` แล้ว
+2. GitHub Actions มี repository secrets `CRON_SECRET` และ `SERVER_URL` แล้ว
+3. deploy log ยืนยันว่า memory และ runtime state เชื่อม Upstash สำเร็จ
+4. deploy แรกหยุดเพราะ Notion ไม่มี optional status `In Progress`; follow-up patch เปลี่ยนเป็น warning โดยยัง fail-fast สำหรับ `To Do`, `Done`, properties และ types ที่จำเป็น
+5. หลัง follow-up deploy ต้องตรวจ `/ping` และ smoke test LINE memory/Calendar/Notion โดยไม่สร้างข้อมูลทดสอบที่ไม่จำเป็น
 
 ### P1 — เลขาที่วางแผนการเดินทางจริง
 
@@ -226,7 +226,7 @@ npm start
 ผลตรวจล่าสุด:
 
 - `npm run check` ผ่าน
-- `npm test` ผ่าน 30/30
+- `npm test` ผ่าน 31/31
 - `npm audit --omit=dev` พบ 0 vulnerabilities
 - integration test เปิด server ชั่วคราวหลังผ่าน Notion startup validation และตรวจ `GET /ping` ได้ `pong` แล้วปิด server
 - ยังไม่ได้ทดสอบ end-to-end กับ LINE/Google/Notion/Groq จริง เพราะการทำเช่นนั้นจะเปลี่ยนข้อมูลภายนอกหรือใช้ credentials production
