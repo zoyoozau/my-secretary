@@ -36,6 +36,7 @@ const {
   updateNotionTask = notionService.updateNotionTask,
   deleteNotionTask = notionService.deleteNotionTask,
   searchNotionTask = notionService.searchNotionTask,
+  ensureNotionUserIdentityProperty = notionService.ensureNotionUserIdentityProperty,
   validateNotionSchema = notionService.validateNotionSchema,
   ensureMemoryStorageReady = defaultMemoryService.ensureMemoryStorageReady,
   forgetMemory = defaultMemoryService.forgetMemory,
@@ -100,10 +101,29 @@ function getLineUserAccess(sourceUserId) {
   const isOwner = sourceUserId === config.userId;
   const hasNotionMapping = Object.prototype.hasOwnProperty.call(lineNotionUserMap, sourceUserId);
   return {
-    authorized: isOwner || hasNotionMapping,
+    authorized: Boolean(sourceUserId),
     isOwner,
+    lineUserId: sourceUserId || null,
     notionAuthor: hasNotionMapping ? lineNotionUserMap[sourceUserId] : null
   };
+}
+
+function withLineProfile(access, userProfile) {
+  return {
+    ...access,
+    notionAuthor: access.notionAuthor || userProfile.displayName || null
+  };
+}
+
+function getNotionIdentityOptions(requestContext = {}, { migrateLegacy = true } = {}) {
+  if (requestContext.lineUserId) {
+    return {
+      lineUserId: requestContext.lineUserId,
+      author: requestContext.notionAuthor || undefined,
+      migrateLegacy
+    };
+  }
+  return requestContext.notionAuthor ? { author: requestContext.notionAuthor } : undefined;
 }
 
 const groqTools = [
@@ -373,7 +393,8 @@ const tools = {
       console.log('[TOOL]: get_schedule_summary', args);
       const targetDate = parseISO(args.date);
       const data = await getDailySummaryData(targetDate, {
-        notionAuthor: requestContext.notionAuthor
+        notionAuthor: requestContext.notionAuthor,
+        lineUserId: requestContext.lineUserId
       });
       
       const dayNames = ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."];
@@ -550,9 +571,7 @@ const tools = {
 
       // Smart Check: Existing Task Detection
       if (!force) {
-        const existingTasks = await listPendingNotionTasks(
-          requestContext.notionAuthor ? { author: requestContext.notionAuthor } : undefined
-        );
+        const existingTasks = await listPendingNotionTasks(getNotionIdentityOptions(requestContext));
         const duplicate = existingTasks.find(t => 
           t.title.toLowerCase().includes(title.toLowerCase()) || 
           title.toLowerCase().includes(t.title.toLowerCase())
@@ -569,7 +588,9 @@ const tools = {
       }
 
       const notionAuthor = requestContext.notionAuthor || creator;
-      const result = await addNotionTask(title, description, priority, startTime, notionAuthor, remind);
+      const result = await addNotionTask(title, description, priority, startTime, notionAuthor, remind, {
+        lineUserId: requestContext.lineUserId
+      });
       const timeStr = startTime ? formatInTimeZone(parseISO(startTime), 'Asia/Bangkok', 'HH:mm') : null;
       const flexSuccess = createSuccessFlex(title, 'notion', { time: timeStr, url: result.url });
 
@@ -580,9 +601,7 @@ const tools = {
   },
   list_pending_notion_tasks: async (_args, requestContext = {}) => {
     try {
-      const tasks = await listPendingNotionTasks(
-        requestContext.notionAuthor ? { author: requestContext.notionAuthor } : undefined
-      );
+      const tasks = await listPendingNotionTasks(getNotionIdentityOptions(requestContext));
       return { success: true, tasks };
     } catch (error) {
       return { success: false, error: error.message };
@@ -936,8 +955,15 @@ async function handleEvent(event) {
     if (event.message.type === 'text') {
       const userMessage = event.message.text.trim();
       if (isPendingNotionTaskRequest(userMessage)) {
+        let userProfile = { displayName: null };
+        try {
+          userProfile = await client.getProfile(sourceUserId);
+        } catch (error) {
+          console.warn('[LINE ERROR]: Could not fetch user profile for Notion identity:', error.message);
+        }
+        const requestAccess = withLineProfile(access, userProfile);
         return replySummary(event.replyToken, userMessage, {
-          notionAuthor: access.notionAuthor,
+          ...requestAccess,
           includeCalendar: false
         });
       }
@@ -967,10 +993,11 @@ async function handleEvent(event) {
     } catch (e) {
       console.warn('[LINE ERROR]: Could not fetch user profile:', e.message);
     }
+    const requestAccess = withLineProfile(access, userProfile);
 
     if (isScheduleSummaryRequest(userMessage)) {
       try {
-        await replySummary(event.replyToken, userMessage, access);
+        await replySummary(event.replyToken, userMessage, requestAccess);
         return;
       } catch (err) {
         console.error('replySummary critical error:', err);
@@ -980,7 +1007,7 @@ async function handleEvent(event) {
     }
 
     // General questions including "What's on for tomorrow/today" goes through AI with tools
-    return replyWithAI(event.replyToken, userMessage, userProfile, access);
+    return replyWithAI(event.replyToken, userMessage, userProfile, requestAccess);
   }
 }
 
@@ -999,30 +1026,33 @@ async function handleAudioEvent(event, access = getLineUserAccess(event.source &
     if (transcription) {
       console.log(`[STT]: ${transcription}`);
 
+      let userProfile = { displayName: access.isOwner ? 'เจ้านาย (ไม่ระบุชื่อ)' : null };
+      try {
+        userProfile = await client.getProfile(event.source.userId);
+      } catch (error) {
+        console.warn('[LINE ERROR]: Could not fetch user profile for audio identity:', error.message);
+      }
+      const requestAccess = withLineProfile(access, userProfile);
+
       if (!access.isOwner) {
         if (isPendingNotionTaskRequest(transcription)) {
           return replySummary(event.replyToken, transcription, {
-            notionAuthor: access.notionAuthor,
+            ...requestAccess,
             includeCalendar: false
           });
         }
         return replyAccessDenied(event, 'บัญชีนี้ถามและปิดได้เฉพาะงานค้าง Notion ของตัวเองค่ะ');
       }
       
-      let userProfile = { displayName: 'เจ้านาย (ไม่ระบุชื่อ)' };
-      try {
-        userProfile = await client.getProfile(event.source.userId);
-      } catch (e) {}
-
       if (isScheduleSummaryRequest(transcription)) {
-        return replySummary(event.replyToken, transcription, access).catch(err => {
+        return replySummary(event.replyToken, transcription, requestAccess).catch(err => {
           console.error('replySummary error (Audio):', err);
-          return replyWithAI(event.replyToken, transcription, userProfile, access);
+          return replyWithAI(event.replyToken, transcription, userProfile, requestAccess);
         });
       }
 
       // Treat transcription as text message
-      return replyWithAI(event.replyToken, transcription, userProfile, access);
+      return replyWithAI(event.replyToken, transcription, userProfile, requestAccess);
     } else {
       return client.replyMessage({
         replyToken: event.replyToken,
@@ -1073,9 +1103,12 @@ async function handlePostbackEvent(event, access = getLineUserAccess(event.sourc
     const pageId = data.get('id');
     try {
       if (!access.isOwner) {
-        const ownTasks = await listPendingNotionTasks({ author: access.notionAuthor });
+        const ownTasks = await listPendingNotionTasks({
+          lineUserId: access.lineUserId,
+          migrateLegacy: false
+        });
         if (!ownTasks.some(task => task.id === pageId)) {
-          console.warn('[SECURITY]: Refused Notion update outside the mapped author.');
+          console.warn('[SECURITY]: Refused Notion update outside the LINE identity.');
           return replyAccessDenied(event, 'ขออภัยค่ะ บัญชีนี้ปิดได้เฉพาะงาน Notion ของตัวเองค่ะ');
         }
       }
@@ -1281,13 +1314,17 @@ async function handleImageEvent(event) {
 }
 
 async function getDailySummaryData(targetDate = clock(), options = {}) {
-  const { notionAuthor = null, includeCalendar = true } = options;
+  const { notionAuthor = null, lineUserId = null, includeCalendar = true } = options;
   let notionTasks = [];
   let calendarEvents = [];
   
   try {
     if (config.notionApiKey && config.notionDatabaseId) {
-      notionTasks = await listPendingNotionTasks(notionAuthor ? { author: notionAuthor } : undefined);
+      notionTasks = await listPendingNotionTasks(
+        lineUserId || notionAuthor
+          ? getNotionIdentityOptions({ lineUserId, notionAuthor })
+          : undefined
+      );
     }
   } catch (e) {
     console.error('Error fetching Notion tasks:', e.message);
@@ -1361,6 +1398,7 @@ async function replySummary(replyToken, userMessage, requestContext = {}) {
 
   const data = await getDailySummaryData(targetDate, {
     notionAuthor: requestContext.notionAuthor,
+    lineUserId: requestContext.lineUserId,
     includeCalendar: requestContext.includeCalendar !== false
   });
   const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
@@ -1619,6 +1657,10 @@ async function start(port = runtimeEnv.PORT || 3000) {
     console.log(`[STARTUP]: Runtime state backend is ${runtimeStorage.backend}.`);
   }
   if (config.notionApiKey && config.notionDatabaseId) {
+    const identitySchema = await ensureNotionUserIdentityProperty({ config });
+    if (identitySchema.created) {
+      console.log('[STARTUP]: Added Notion LINE User ID property.');
+    }
     const notionSchema = await validateNotionSchema({ config });
     console.log('[STARTUP]: Notion schema is valid.');
     for (const warning of notionSchema.warnings || []) {

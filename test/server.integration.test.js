@@ -16,14 +16,14 @@ const BASE_CONFIG = {
   userId: OWNER
 };
 
-function createLineMock() {
+function createLineMock(profiles = {}) {
   const replies = [];
   const pushes = [];
   return {
     replies,
     pushes,
     client: {
-      getProfile: async () => ({ displayName: 'เจ้านาย' }),
+      getProfile: async userId => ({ displayName: profiles[userId] || 'เจ้านาย' }),
       replyMessage: async request => {
         replies.push(request);
         return {};
@@ -131,14 +131,14 @@ test('rejects non-owner LINE events without mutating Calendar', async (t) => {
   await bot.handleEvent(event);
 
   assert.equal(createCalls, 0);
-  assert.match(line.replies[0].messages[0].text, /ผู้ช่วยส่วนตัว/);
+  assert.match(line.replies[0].messages[0].text, /เฉพาะงานค้าง Notion/);
 });
 
-test('mapped LINE users see only pending Notion tasks matching their Author', async (t) => {
+test('LINE users automatically see only pending Notion tasks matching their identity', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const line = createLineMock();
-  const requestedAuthors = [];
+  const line = createLineMock({ 'line-a': 'เอ', 'line-b': 'บี' });
+  const requestedIdentities = [];
   let calendarCalls = 0;
   const bot = createBot({
     line,
@@ -147,12 +147,11 @@ test('mapped LINE users see only pending Notion tasks matching their Author', as
       ...BASE_CONFIG,
       notionApiKey: 'notion-key',
       notionDatabaseId: 'notion-database',
-      googleTokens: { access_token: 'calendar-token' },
-      lineNotionUserMap: { 'line-a': 'เอ', 'line-b': 'บี' }
+      googleTokens: { access_token: 'calendar-token' }
     },
     services: {
       listPendingNotionTasks: async options => {
-        requestedAuthors.push(options.author);
+        requestedIdentities.push({ lineUserId: options.lineUserId, author: options.author });
         return [{
           id: `task-${options.author}`,
           title: `งานของ${options.author}`,
@@ -170,14 +169,17 @@ test('mapped LINE users see only pending Notion tasks matching their Author', as
   await bot.handleEvent(textEvent('งานค้างของฉันมีอะไรบ้าง', 'reply-a', 'line-a'));
   await bot.handleEvent(textEvent('ขอดูงานที่ยังไม่เสร็จ', 'reply-b', 'line-b'));
 
-  assert.deepEqual(requestedAuthors, ['เอ', 'บี']);
+  assert.deepEqual(requestedIdentities, [
+    { lineUserId: 'line-a', author: 'เอ' },
+    { lineUserId: 'line-b', author: 'บี' }
+  ]);
   assert.equal(calendarCalls, 0);
   assert.match(JSON.stringify(line.replies[0]), /งานของเอ/);
   assert.doesNotMatch(JSON.stringify(line.replies[0]), /งานของบี/);
   assert.match(JSON.stringify(line.replies[1]), /งานของบี/);
 });
 
-test('mapped LINE users cannot complete another Author task by forging a postback', async (t) => {
+test('LINE users cannot complete another identity task by forging a postback', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const line = createLineMock();
@@ -185,10 +187,11 @@ test('mapped LINE users cannot complete another Author task by forging a postbac
   const bot = createBot({
     line,
     stateFilePath: path.join(directory, 'state.json'),
-    config: { ...BASE_CONFIG, lineNotionUserMap: { 'line-a': 'เอ' } },
+    config: BASE_CONFIG,
     services: {
       listPendingNotionTasks: async options => {
-        assert.equal(options.author, 'เอ');
+        assert.equal(options.lineUserId, 'line-a');
+        assert.equal(options.migrateLegacy, false);
         return [{ id: 'task-a' }];
       },
       updateNotionTask: async (...args) => updated.push(args)
@@ -332,6 +335,8 @@ test('routes a Groq tool call into mocked Notion and replies on LINE', async (t)
   assert.ok(Array.isArray(requests[0].payload.tools));
   assert.equal(notionArgs[0], 'เตรียมเอกสารชุมชน');
   assert.equal(notionArgs[2], 'High');
+  assert.equal(notionArgs[4], 'เจ้านาย');
+  assert.deepEqual(notionArgs[6], { lineUserId: OWNER });
   assert.equal(line.replies[0].messages[0].type, 'flex');
 });
 
@@ -577,6 +582,7 @@ test('Notion and Calendar reminders remain deduplicated after restart', async (t
 test('startup validates Notion before serving traffic', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
   const line = createLineMock();
+  let identitySetupCalls = 0;
   let validationCalls = 0;
   const bot = createSecretaryBot({
     config: {
@@ -591,6 +597,10 @@ test('startup validates Notion before serving traffic', async (t) => {
     webhookMiddleware: (req, res, next) => next(),
     services: {
       ensureMemoryStorageReady: () => {},
+      ensureNotionUserIdentityProperty: async () => {
+        identitySetupCalls++;
+        return { created: true };
+      },
       validateNotionSchema: async () => {
         validationCalls++;
         return { valid: true };
@@ -605,6 +615,7 @@ test('startup validates Notion before serving traffic', async (t) => {
   const server = await bot.start(0);
   const response = await fetch(`http://127.0.0.1:${server.address().port}/ping`);
 
+  assert.equal(identitySetupCalls, 1);
   assert.equal(validationCalls, 1);
   assert.equal(await response.text(), 'pong');
 });
