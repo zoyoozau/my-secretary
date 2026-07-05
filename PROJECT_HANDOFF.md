@@ -2,8 +2,8 @@
 
 อัปเดตล่าสุด: 5 กรกฎาคม 2026
 Git root: `/Users/zoyoozau/Documents/web/test/secretary-bot`
-Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `b80f3f4`
-สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้าง; เปิด Calendar/ความจำ/ฟังก์ชันกลางให้ผู้ใช้ LINE ทุกคนร่วมกัน แยกงาน Notion ตาม LINE identity และปรับ daily summary/Calendar reminder ให้ส่งแบบรายผู้ใช้ทุกบัญชีที่ระบบรู้จักแล้ว (ยังไม่ได้ deploy)
+Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `6721743`
+สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้าง; เปิด Calendar/ความจำ/ฟังก์ชันกลางให้ผู้ใช้ LINE ทุกคนร่วมกัน แยกงาน Notion ตาม LINE identity และ deploy multi-recipient daily summary/Calendar reminder ที่ commit `26c1e60` แล้ว
 
 ## 1. เป้าหมายของผลิตภัณฑ์
 
@@ -217,7 +217,7 @@ flowchart LR
 3. daily summary, reminders และ pending conflict confirmation ใช้ durable state; LINE push ใช้ retry key
 4. production fail fast หากขาด `CRON_SECRET`, persistent backend หรือ integration config ตั้งมาไม่ครบ
 5. รองรับ Render Free + Upstash โดยไม่ต้อง mount disk
-6. daily summary และ Calendar reminder รองรับหลาย LINE account แบบไม่ปนงาน Notion ส่วนตัว; รอ commit/deploy และ smoke test production
+6. daily summary และ Calendar reminder รองรับหลาย LINE account แบบไม่ปนงาน Notion ส่วนตัว; deploy และ smoke test production ผ่านแล้ว
 
 สถานะงานปฏิบัติการ:
 
@@ -226,6 +226,8 @@ flowchart LR
 3. deploy log ยืนยันว่า memory และ runtime state เชื่อม Upstash สำเร็จ
 4. deploy แรกหยุดเพราะ Notion ไม่มี optional status `In Progress`; follow-up patch เปลี่ยนเป็น warning โดยยัง fail-fast สำหรับ `To Do`, `Done`, properties และ types ที่จำเป็น
 5. หลัง follow-up deploy ต้องตรวจ `/ping` และ smoke test LINE memory/Calendar/Notion โดยไม่สร้างข้อมูลทดสอบที่ไม่จำเป็น
+6. deploy multi-recipient notification `26c1e60` ขึ้น live วันที่ 5 กรกฎาคม 2026; `/ping` ตอบ HTTP 200, Upstash memory/runtime state พร้อม และ Notion schema ผ่าน
+7. startup log ยืนยันว่า LINE followers endpoint ตอบ HTTP 403 จึง fallback เป็น webhook subscriber registry; ทุกบัญชีเก่าที่ต้องการรับแจ้งเตือนต้องส่งข้อความหรือกดปุ่มกับบอทอย่างน้อยหนึ่งครั้งหลัง deploy นี้
 
 ### P1 — เลขาที่วางแผนการเดินทางจริง
 
