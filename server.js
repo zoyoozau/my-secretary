@@ -929,6 +929,76 @@ const contentClient = options.lineContentClient || new messagingApi.MessagingApi
 
 const webhookMiddleware = options.webhookMiddleware || middleware(lineConfig);
 
+let followerSyncWarningLogged = false;
+
+function lineRecipientKey(userId) {
+  return crypto.createHash('sha256').update(String(userId)).digest('hex').slice(0, 16);
+}
+
+function scopedDeliveryKey(baseKey, userId) {
+  return userId === config.userId ? baseKey : `${baseKey}:${lineRecipientKey(userId)}`;
+}
+
+async function rememberLineSubscriber(userId) {
+  if (!userId) return false;
+  try {
+    return await stateStore.addLineSubscriber(userId);
+  } catch (error) {
+    console.error('[LINE SUBSCRIBERS]: Could not remember subscriber:', error.message);
+    return false;
+  }
+}
+
+async function forgetLineSubscriber(userId) {
+  if (!userId) return false;
+  try {
+    return await stateStore.removeLineSubscriber(userId);
+  } catch (error) {
+    console.error('[LINE SUBSCRIBERS]: Could not remove subscriber:', error.message);
+    return false;
+  }
+}
+
+async function syncLineFollowers() {
+  if (typeof client.getFollowers !== 'function') return { supported: false, added: 0 };
+  let start;
+  let added = 0;
+  const seenCursors = new Set();
+
+  try {
+    do {
+      const response = await client.getFollowers(start, 1000);
+      for (const userId of response.userIds || []) {
+        if (await rememberLineSubscriber(userId)) added++;
+      }
+      start = response.next;
+      if (start && seenCursors.has(start)) throw new Error('LINE returned a repeated followers cursor.');
+      if (start) seenCursors.add(start);
+    } while (start);
+    followerSyncWarningLogged = false;
+    return { supported: true, added };
+  } catch (error) {
+    if (!followerSyncWarningLogged) {
+      const status = error.status || error.statusCode || (error.response && error.response.status);
+      console.warn(`[LINE FOLLOWERS]: Could not sync the full friend list${status ? ` (HTTP ${status})` : ''}; using users captured from webhooks.`);
+      followerSyncWarningLogged = true;
+    }
+    return { supported: false, added: 0 };
+  }
+}
+
+async function getNotificationRecipients({ syncFollowers = false } = {}) {
+  await rememberLineSubscriber(config.userId);
+  if (syncFollowers) await syncLineFollowers();
+  try {
+    const subscribers = await stateStore.listLineSubscribers();
+    return [...new Set([config.userId, ...subscribers].filter(Boolean))].sort();
+  } catch (error) {
+    console.error('[LINE SUBSCRIBERS]: Could not list subscribers:', error.message);
+    return [config.userId];
+  }
+}
+
 function replyAccessDenied(event, text = 'ขออภัยค่ะ บอทนี้เป็นผู้ช่วยส่วนตัวและยังไม่เปิดให้ผู้ใช้อื่นค่ะ') {
   if (!event.replyToken || (event.type !== 'message' && event.type !== 'postback')) return;
   return client.replyMessage({
@@ -951,6 +1021,13 @@ async function handleEvent(event) {
     console.warn('[SECURITY]: Ignored event without a LINE user identity.');
     return replyAccessDenied(event);
   }
+
+  if (event.type === 'unfollow') {
+    await forgetLineSubscriber(sourceUserId);
+    return;
+  }
+
+  await rememberLineSubscriber(sourceUserId);
 
   if (event.type === 'postback') {
     return handlePostbackEvent(event, access);
@@ -1512,19 +1589,42 @@ async function deliverPushOnce(deliveryKey, buildRequest) {
 
 async function sendPushSummary() {
   const summaryDate = formatInTimeZone(clock(), BANGKOK_TIME_ZONE, 'yyyy-MM-dd');
-  return deliverPushOnce(`summary:${summaryDate}`, async () => {
-    const data = await getDailySummaryData(clock(), {
-      lineUserId: config.userId,
-      notionAuthor: lineNotionUserMap[config.userId] || null
-    });
-    const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
-    const systemInstruction = "คุณคือเลขาส่วนตัว วิเคราะห์รายการวันนี้และเสนอไอเดียเตรียมตัวสั้นๆ รวมถึงการเดินทางหรือสิ่งที่ต้องจองเมื่อมีข้อมูลสถานที่ (บรรทัดเดียวจบ) ห้ามทักทายและห้ามเดาเวลาเดินทาง";
-    const prompt = `Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
-    const groqResult = await callGroq(prompt, systemInstruction);
-    const noteText = groqResult ? groqResult.content : null;
-    const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents, "รายการสำหรับวันนี้ค่ะ", noteText);
-    return { to: config.userId, messages: [flexMessage] };
-  });
+  const recipients = await getNotificationRecipients({ syncFollowers: true });
+  let sentAny = false;
+  let firstError = null;
+
+  for (const userId of recipients) {
+    const deliveryKey = scopedDeliveryKey(`summary:${summaryDate}`, userId);
+    try {
+      const sent = await deliverPushOnce(deliveryKey, async () => {
+        let notionAuthor = lineNotionUserMap[userId] || null;
+        if (!notionAuthor) {
+          try {
+            const profile = await client.getProfile(userId);
+            notionAuthor = profile.displayName || null;
+          } catch (error) {
+            console.warn(`[LINE PROFILE]: Could not load profile for recipient ${lineRecipientKey(userId)}.`);
+          }
+        }
+        const data = await getDailySummaryData(clock(), { lineUserId: userId, notionAuthor });
+        const { notionTaskList, calendarData, rawNotionTasks, rawCalendarEvents } = data;
+        const systemInstruction = "คุณคือเลขาส่วนตัว วิเคราะห์รายการวันนี้และเสนอไอเดียเตรียมตัวสั้นๆ รวมถึงการเดินทางหรือสิ่งที่ต้องจองเมื่อมีข้อมูลสถานที่ (บรรทัดเดียวจบ) ห้ามทักทายและห้ามเดาเวลาเดินทาง";
+        const prompt = `Notion: ${notionTaskList || 'ไม่มี'}, ปฏิทิน: ${calendarData || 'ไม่มี'}`;
+        const groqResult = await callGroq(prompt, systemInstruction);
+        const noteText = groqResult ? groqResult.content : null;
+        const flexMessage = createSummaryFlex(rawNotionTasks, rawCalendarEvents, "รายการสำหรับวันนี้ค่ะ", noteText);
+        return { to: userId, messages: [flexMessage] };
+      });
+      sentAny = sentAny || sent;
+    } catch (error) {
+      firstError ||= error;
+      console.error(`[DAILY SUMMARY]: Delivery failed for recipient ${lineRecipientKey(userId)}:`, error.message);
+    }
+  }
+
+  if (!sentAny && firstError) throw firstError;
+  console.log(`[DAILY SUMMARY]: Processed ${recipients.length} recipient(s).`);
+  return sentAny;
 }
 
 app.get('/ping', (req, res) => res.send('pong'));
@@ -1543,6 +1643,8 @@ app.get('/trigger-summary', async (req, res) => {
   }
 
   try {
+    const userAgent = String(req.get('user-agent') || 'unknown').replace(/[\r\n]/g, '').slice(0, 160);
+    console.log(`[SUMMARY TRIGGER]: Authorized HTTP request from user-agent "${userAgent}".`);
     const sent = await sendPushSummary();
     res.send(sent ? 'Summary sent!' : 'Summary already sent today.');
   } catch (error) {
@@ -1601,6 +1703,7 @@ async function checkCalendarReminders() {
   try {
     if (!config || !config.googleTokens) return;
     const events = await listUpcomingEvents();
+    const recipients = await getNotificationRecipients();
     const now = clock();
     for (const event of events) {
       if (!event.start.dateTime) continue;
@@ -1613,10 +1716,17 @@ async function checkCalendarReminders() {
           url: event.htmlLink 
         });
 
-        await deliverPushOnce(`calendar:15min:${event.id}:${event.start.dateTime}`, async () => ({
-          to: config.userId,
-          messages: [flexReminder]
-        }));
+        for (const userId of recipients) {
+          const deliveryKey = scopedDeliveryKey(`calendar:15min:${event.id}:${event.start.dateTime}`, userId);
+          try {
+            await deliverPushOnce(deliveryKey, async () => ({
+              to: userId,
+              messages: [flexReminder]
+            }));
+          } catch (error) {
+            console.error(`[CALENDAR REMINDER]: Delivery failed for recipient ${lineRecipientKey(userId)}:`, error.message);
+          }
+        }
       }
     }
   } catch (error) {
@@ -1631,6 +1741,7 @@ async function start(port = runtimeEnv.PORT || 3000) {
   assertRuntimeConfiguration(config, runtimeEnv);
   const memoryStorage = await ensureMemoryStorageReady();
   const runtimeStorage = await stateStore.ensureReady();
+  await rememberLineSubscriber(config.userId);
   if (memoryStorage && memoryStorage.backend) {
     console.log(`[STARTUP]: Memory storage backend is ${memoryStorage.backend}.`);
   }
@@ -1655,6 +1766,7 @@ async function start(port = runtimeEnv.PORT || 3000) {
   });
   scheduledJobs = [
     cron.schedule('0 8 * * *', async () => {
+      console.log('[SUMMARY TRIGGER]: Internal 08:00 Asia/Bangkok schedule.');
       await sendPushSummary();
     }, { timezone: BANGKOK_TIME_ZONE }),
     cron.schedule('* * * * *', async () => {
@@ -1662,6 +1774,7 @@ async function start(port = runtimeEnv.PORT || 3000) {
       await checkCalendarReminders();
     }, { timezone: BANGKOK_TIME_ZONE })
   ];
+  void syncLineFollowers();
   console.log(`Server is running on port ${server.address().port}`);
   return server;
 }

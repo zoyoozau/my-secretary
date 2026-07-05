@@ -1,9 +1,9 @@
 # Secretary Bot — Project Handoff
 
-อัปเดตล่าสุด: 1 กรกฎาคม 2026
+อัปเดตล่าสุด: 5 กรกฎาคม 2026
 Git root: `/Users/zoyoozau/Documents/web/test/secretary-bot`
 Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `b80f3f4`
-สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้าง; เปิด Calendar/ความจำ/ฟังก์ชันกลางให้ผู้ใช้ LINE ทุกคนร่วมกัน และแยกเฉพาะงาน Notion ตาม LINE identity แล้วในรอบนี้
+สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้าง; เปิด Calendar/ความจำ/ฟังก์ชันกลางให้ผู้ใช้ LINE ทุกคนร่วมกัน แยกงาน Notion ตาม LINE identity และปรับ daily summary/Calendar reminder ให้ส่งแบบรายผู้ใช้ทุกบัญชีที่ระบบรู้จักแล้ว (ยังไม่ได้ deploy)
 
 ## 1. เป้าหมายของผลิตภัณฑ์
 
@@ -24,7 +24,9 @@ Branch/ฐานก่อนเริ่มงานรอบนี้: `main` �
 - รับ text, audio, image และ postback จาก Flex Message
 - ผู้ใช้ LINE ทุกคนใช้ Calendar, memory, การวางแผนเดินทาง, รูป/เสียง และ Project Brief ชุดกลางเดียวกันได้
 - งาน Notion แยกตามผู้ใช้โดยอัตโนมัติ: เพิ่ม ดู ค้นหา แก้ไข ลบ และกด Done ได้เฉพาะงานของ LINE account ตัวเอง โดยใช้ LINE user ID เป็นคีย์ถาวรและชื่อเล่น LINE เป็นชื่อแสดง/ตัวช่วยย้ายงานเก่า
-- `LINE_USER_ID` ไม่ใช่ access control แล้ว แต่ยังเป็นผู้รับสรุปประจำวันและ reminder ของ Calendar แบบอัตโนมัติ
+- `LINE_USER_ID` ไม่ใช่ access control แล้ว แต่เป็นผู้รับตั้งต้น/สำรองของสรุปประจำวันและ Calendar reminder; ระบบเก็บสมาชิกแจ้งเตือนจาก follow/message/postback ใน durable runtime state และพยายาม sync friend list จาก LINE API
+- daily summary และ Calendar reminder ส่งแยกแต่ละ LINE user ID; summary ของแต่ละคน query งาน Notion เฉพาะเจ้าของ จึงไม่ broadcast งานส่วนตัวของบัญชีหนึ่งให้อีกบัญชี
+- การ sync friend list ทั้งหมดผ่าน LINE API ใช้ได้เฉพาะ Official Account แบบ verified/premium ตามข้อกำหนด LINE; บัญชีที่ใช้ endpoint นี้ไม่ได้จะอาศัย webhook และ `LINE_USER_ID` ดังนั้นเพื่อนเก่าต้องส่งข้อความหรือกดปุ่มกับบอทอย่างน้อยหนึ่งครั้งหลัง deploy เพื่อให้ถูกบันทึก
 - ตอบเป็น persona เลขาผู้หญิง สุภาพ กระชับ ใช้ `ค่ะ/คะ`
 - มี Flex Message สำหรับสรุปงาน นัดหมาย การเตือน นัดซ้อน เวลาว่าง และผลการบันทึก
 
@@ -97,7 +99,7 @@ flowchart LR
     C --> F["LINE Flex / reply / push"]
     N --> F
     M --> R
-    G["GitHub Actions / node-cron"] --> S["Summary + reminders"]
+    G["GitHub Actions / internal node-cron"] --> S["Summary + reminders per LINE user"]
     S --> C
     S --> N
     S --> F
@@ -134,7 +136,7 @@ flowchart LR
 |---|---:|---|
 | `LINE_CHANNEL_ACCESS_TOKEN` | ใช่ | LINE reply/push |
 | `LINE_CHANNEL_SECRET` | ใช่ | ตรวจลายเซ็น webhook |
-| `LINE_USER_ID` | ใช่ | ผู้รับสรุปประจำวันและ reminder ของ Calendar แบบอัตโนมัติ; ไม่ได้จำกัดสิทธิ์ใช้งานบอท |
+| `LINE_USER_ID` | ใช่ | ผู้รับตั้งต้น/สำรองของสรุปประจำวันและ Calendar reminder; ไม่ได้จำกัดสิทธิ์ใช้งานบอท |
 | `LINE_NOTION_USER_MAP` | ไม่ | legacy-name override เมื่อ `Author` ของงานเก่าไม่ตรงกับชื่อเล่น LINE ปัจจุบัน; flow ปกติไม่ต้องตั้ง |
 | `GROQ_API_KEY` | ใช่สำหรับ AI | chat, voice, image |
 | `GROQ_TEXT_MODELS` | แนะนำ | fallback list คั่นด้วย comma |
@@ -197,8 +199,12 @@ flowchart LR
 - เปลี่ยน multi-user Notion backlog เป็นอัตโนมัติ: ใช้ `event.source.userId` เป็น identity, ใช้ชื่อเล่นจาก LINE profile เป็น `Author`, สร้าง `LINE User ID` ใน schema อัตโนมัติ และ migrate งานเก่าจาก `Author` ครั้งแรก
 - เปิด Calendar และ postback สำหรับนัดหมายให้ทุกผู้ใช้ใช้ฐานเดียวกัน; คำถามที่ระบุเฉพาะ “งานค้าง” ยังตอบเฉพาะงานของผู้ถามโดยไม่ปน Calendar
 - ปิดช่องข้ามผู้ใช้ของ Notion: search/update/delete/Done ตรวจ ownership ทุกบัญชีรวมถึง `LINE_USER_ID`; reminder งานส่งตรง `LINE User ID` ของเจ้าของงาน
-- สรุปอัตโนมัติที่ส่ง `LINE_USER_ID` แสดง Calendar กลางและเฉพาะงาน Notion ของบัญชีนั้น ไม่รวมงานของผู้ใช้อื่น
+- สรุปอัตโนมัติที่ส่งรายผู้รับแสดง Calendar กลางและเฉพาะงาน Notion ของ LINE ID ผู้รับ ไม่รวมงานของผู้ใช้อื่น
 - แก้ Notion query สำหรับ LINE identity + legacy `Author`: แยก query งานของ `LINE User ID` และงานเก่าที่ `LINE User ID` ว่างออกเป็นคนละ request เพื่อไม่ชน Notion API validation ของ nested compound filter ตอนเพิ่มงาน/ดูงานค้าง
+- เก็บ LINE notification subscribers ใน runtime state ทั้ง file/Upstash จาก follow/message/postback และลบเมื่อได้รับ unfollow
+- ตอน startup และก่อน daily summary พยายามดึง friend list ทุกหน้าจาก LINE API; หาก account ใช้ endpoint นี้ไม่ได้จะ fallback เป็น subscriber ที่เก็บจาก webhook โดยไม่ทำให้บอทหยุด
+- ส่ง daily summary แยกต่อผู้รับพร้อม query Notion ตาม LINE identity และส่ง Calendar reminder ของปฏิทินกลางให้ subscriber ทุกคน โดยยัง dedupe/retry แยกต่อผู้รับ
+- เพิ่ม log แยกที่มาของ summary ระหว่าง internal 08:00 schedule กับ authorized HTTP `/trigger-summary` (บันทึก user-agent แบบจำกัดความยาวและไม่บันทึก secret)
 
 ## 7. สิ่งที่ยังไม่สมบูรณ์และ roadmap
 
@@ -211,6 +217,7 @@ flowchart LR
 3. daily summary, reminders และ pending conflict confirmation ใช้ durable state; LINE push ใช้ retry key
 4. production fail fast หากขาด `CRON_SECRET`, persistent backend หรือ integration config ตั้งมาไม่ครบ
 5. รองรับ Render Free + Upstash โดยไม่ต้อง mount disk
+6. daily summary และ Calendar reminder รองรับหลาย LINE account แบบไม่ปนงาน Notion ส่วนตัว; รอ commit/deploy และ smoke test production
 
 สถานะงานปฏิบัติการ:
 
@@ -260,9 +267,10 @@ npm start
 ผลตรวจล่าสุด:
 
 - `npm run check` ผ่าน
-- `npm test` ผ่าน 52/52
+- `npm test` ผ่าน 56/56
 - `npm audit --omit=dev` พบ 0 vulnerabilities
 - หลังแก้ Notion nested filter รอบนี้ รัน `npm run check`, `npm test` และ `npm audit --omit=dev` ผ่านทั้งหมด
+- หลังเพิ่ม multi-recipient notification รอบนี้ รัน `npm run check`, `npm test` และ `npm audit --omit=dev` ผ่านทั้งหมด
 - integration test เปิด server ชั่วคราวหลังผ่าน Notion startup validation และตรวจ `GET /ping` ได้ `pong` แล้วปิด server
 - local smoke test เรียก Google Maps Routes API จริงหนึ่งครั้งด้วยสถานที่สาธารณะ ผ่านแบบ `TRAFFIC_AWARE` โดยไม่แสดง key และไม่เปลี่ยนข้อมูล Calendar/Notion/LINE
 - ยังไม่ได้ทดสอบ end-to-end travel flow ผ่าน LINE production; Google Calendar, Notion และ Groq ยังใช้ automated mocks เพื่อไม่เปลี่ยนข้อมูลภายนอกโดยไม่จำเป็น
@@ -275,10 +283,12 @@ npm start
 - `GET /trigger-summary` เปลี่ยนข้อมูลภายนอก (ส่ง LINE push) และ production ต้องส่ง header `x-cron-secret`
 - ไม่ต้องตั้ง user map สำหรับ flow ปกติ ผู้ใช้เพียงเพิ่มบอทและถาม “งานค้างของฉัน” ระบบจะใช้ LINE account เดียวกันข้ามอุปกรณ์; งานเก่าควรมี `Author` ตรงกับชื่อเล่นในการจับคู่ครั้งแรก
 - หากมีคนชื่อเล่น LINE ซ้ำกัน ควรใช้ `LINE_NOTION_USER_MAP` ชั่วคราวเพื่อระบุค่า `Author` ของงานเก่าให้ต่างกันก่อน migration; หลังมี `LINE User ID` แล้วชื่อเล่นซ้ำหรือเปลี่ยนชื่อไม่มีผล
-- daily summary และ Calendar reminder อัตโนมัติยัง push ไป `LINE_USER_ID`; summary กรองเฉพาะงาน Notion ของ LINE ID นี้ แต่ใช้ Calendar กลาง
+- daily summary และ Calendar reminder อัตโนมัติ push แยกรายผู้รับจาก durable subscriber registry; summary กรอง Notion ด้วย LINE ID ของผู้รับและใช้ Calendar กลาง
 - Notion reminder ส่งไป `LINE User ID` ของเจ้าของงานแต่ละรายการ งาน legacy ที่ยังไม่มี ID จะยังไม่เตือนจนกว่าเจ้าของงานจะถามงานค้างเพื่อให้ระบบ migrate identity
 - มีทั้ง internal node-cron เวลา 08:00 และ GitHub Action เวลาเดียวกัน; Upstash state กับ LINE retry key ป้องกัน summary/reminder ซ้ำหลัง restart
 - เจ้าของใช้ external ping ทุกนาทีเพื่อไม่ให้ Render Free sleep; workflow ใน repo ping ทุก 10 นาทีด้วย
+- Render Application log วันที่ 5 กรกฎาคม 2026 แสดง summary เริ่มตรง 08:00:00; โค้ด internal node-cron เป็นแหล่งเรียกที่ยืนยันได้ ส่วน Render Free ไม่เปิด Request logs จึงยังระบุชื่อเว็บภายนอกจากย้อนหลังไม่ได้ หลัง deploy log ใหม่จะแยก internal trigger และ HTTP user-agent ได้
+- LINE endpoint สำหรับดึง friend IDs ทั้งหมดจำกัดเฉพาะ verified/premium account; ถ้า production account ไม่มีสิทธิ์ เพื่อนเดิมที่ยังไม่อยู่ใน registry ต้องส่งข้อความหรือกดปุ่มกับบอทหนึ่งครั้งหลัง deploy
 - Render Free ยังอาจ restart ได้ทุกเมื่อและไม่มี SLA แต่ memory/confirmation จะไม่หายเพราะอยู่ใน Upstash
 - Upstash standard token เขียนข้อมูลได้ ห้ามแสดงในแชท log หรือ commit; read-only token ใช้กับบอทไม่ได้
 
@@ -312,3 +322,4 @@ npm start
 - [Groq tool use](https://console.groq.com/docs/tool-use/overview)
 - [Google Maps Routes API](https://developers.google.com/maps/documentation/routes)
 - [Compute Routes](https://developers.google.com/maps/documentation/routes/compute_route_directions)
+- [LINE: Get user IDs](https://developers.line.biz/en/docs/messaging-api/getting-user-ids/)

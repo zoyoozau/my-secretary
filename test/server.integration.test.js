@@ -608,6 +608,80 @@ test('daily summary remains deduplicated after a bot restart', async (t) => {
   assert.equal(secondLine.pushes.length, 0);
 });
 
+test('daily summary syncs LINE friends and keeps each Notion summary private', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const stateFilePath = path.join(directory, 'state.json');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock({
+    [OWNER]: 'หมู',
+    'line-a': 'มายด์',
+    'line-b': 'เล็ก'
+  });
+  const followerCalls = [];
+  line.client.getFollowers = async start => {
+    followerCalls.push(start || null);
+    if (!start) return { userIds: ['line-a'], next: 'page-2' };
+    return { userIds: ['line-b'] };
+  };
+  const summaryIdentities = [];
+  const bot = createBot({
+    line,
+    stateFilePath,
+    config: {
+      ...BASE_CONFIG,
+      notionApiKey: 'notion-key',
+      notionDatabaseId: 'notion-database'
+    },
+    services: {
+      listPendingNotionTasks: async options => {
+        summaryIdentities.push(options);
+        return [{
+          id: `task-${options.lineUserId}`,
+          title: `งานของ ${options.lineUserId}`,
+          priority: 'Medium'
+        }];
+      },
+      listEvents: async () => []
+    }
+  });
+
+  assert.equal(await bot.sendPushSummary(), true);
+  assert.deepEqual(followerCalls, [null, 'page-2']);
+  assert.deepEqual(line.pushes.map(push => push.request.to).sort(), [OWNER, 'line-a', 'line-b'].sort());
+  assert.deepEqual(summaryIdentities.map(options => options.lineUserId).sort(), [OWNER, 'line-a', 'line-b'].sort());
+  for (const push of line.pushes) {
+    const payload = JSON.stringify(push.request.messages);
+    assert.match(payload, new RegExp(`งานของ ${push.request.to}`));
+    for (const otherUserId of [OWNER, 'line-a', 'line-b'].filter(id => id !== push.request.to)) {
+      assert.doesNotMatch(payload, new RegExp(`งานของ ${otherUserId}`));
+    }
+  }
+});
+
+test('Calendar reminders reach users captured by LINE webhooks', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const stateFilePath = path.join(directory, 'state.json');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const line = createLineMock();
+  const bot = createBot({
+    line,
+    stateFilePath,
+    config: { ...BASE_CONFIG, googleTokens: { access_token: 'calendar-token' } },
+    services: {
+      listUpcomingEvents: async () => [{
+        id: 'event-shared',
+        summary: 'ประชุมร่วมกัน',
+        start: { dateTime: '2026-06-30T12:10:00+07:00' }
+      }]
+    }
+  });
+
+  await bot.handleEvent({ type: 'follow', source: { userId: 'line-a' } });
+  await bot.checkCalendarReminders();
+
+  assert.deepEqual(line.pushes.map(push => push.request.to).sort(), [OWNER, 'line-a'].sort());
+});
+
 test('Notion and Calendar reminders remain deduplicated after restart', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
   const stateFilePath = path.join(directory, 'state.json');

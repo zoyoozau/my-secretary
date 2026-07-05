@@ -56,3 +56,31 @@ test('Upstash atomically consumes confirmations and deduplicates deliveries', as
   await firstStore.markDeliverySent(deliveryKey);
   assert.equal((await afterRestart.prepareDelivery(deliveryKey)).alreadySent, true);
 });
+
+test('persists LINE notification subscribers across file store instances', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-state-'));
+  const filePath = path.join(directory, 'state.json');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const firstStore = new RuntimeStateStore(filePath);
+  assert.equal(await firstStore.addLineSubscriber('line-b'), true);
+  assert.equal(await firstStore.addLineSubscriber('line-a'), true);
+  assert.equal(await firstStore.addLineSubscriber('line-b'), false);
+
+  const afterRestart = new RuntimeStateStore(filePath);
+  assert.deepEqual(await afterRestart.listLineSubscribers(), ['line-a', 'line-b']);
+  assert.equal(await afterRestart.removeLineSubscriber('line-a'), true);
+  assert.deepEqual(await firstStore.listLineSubscribers(), ['line-b']);
+});
+
+test('persists LINE notification subscribers through Upstash', async () => {
+  const redis = new FakeRedis();
+  const firstStore = new UpstashRuntimeStateStore(redis);
+  const afterRestart = new UpstashRuntimeStateStore(redis);
+
+  assert.equal(await firstStore.addLineSubscriber('line-a'), true);
+  assert.equal(await afterRestart.addLineSubscriber('line-b'), true);
+  assert.deepEqual(await firstStore.listLineSubscribers(), ['line-a', 'line-b']);
+  assert.equal(await afterRestart.removeLineSubscriber('line-a'), true);
+  assert.deepEqual(await firstStore.listLineSubscribers(), ['line-b']);
+});
