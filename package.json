@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check index.js && node --check lib/calendar.js && node --check lib/config.js && node --check lib/flex.js && node --check lib/intent.js && node --check lib/line.js && node --check lib/memory.js && node --check lib/notion.js && node --check lib/runtime-config.js && node --check lib/runtime-state.js && node --check lib/travel.js",
+    "check": "node --check server.js && node --check index.js && node --check check-google.js && node --check lib/calendar.js && node --check lib/config.js && node --check lib/flex.js && node --check lib/intent.js && node --check lib/line.js && node --check lib/memory.js && node --check lib/notion.js && node --check lib/runtime-config.js && node --check lib/runtime-state.js && node --check lib/travel.js && node --check ops/cloudflare-keepalive.mjs",
     "test": "node --test"
   },
   "keywords": [],
@@ -28,6 +28,9 @@
     "form-data": "^4.0.6",
     "googleapis": "^173.0.0",
     "node-cron": "^4.5.0"
+  },
+  "overrides": {
+    "gaxios": "7.3.0"
   },
   "bin": {
     "moo": "index.js"
