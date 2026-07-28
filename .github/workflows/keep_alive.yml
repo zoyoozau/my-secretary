@@ -1,22 +1,50 @@
-name: Keep Alive & Reminder Trigger
+name: Manual Keep Alive Probe
 
 on:
-  schedule:
-    # Every 10 minutes
-    - cron: '*/10 * * * *'
+  # The recurring keep-alive runs on Cloudflare Workers Free. Keeping this
+  # workflow manual avoids thousands of billable private-repository jobs.
   workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: manual-keep-alive
+  cancel-in-progress: true
 
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       - name: Ping Server
+        shell: bash
         env:
           SERVER_URL: ${{ secrets.SERVER_URL }}
         run: |
-          if [ -n "$SERVER_URL" ]; then
-            echo "Pinging $SERVER_URL/ping to keep server awake..."
-            curl -s "$SERVER_URL/ping"
-          else
-            echo "SERVER_URL not set, skipping keep-alive."
+          set -Eeuo pipefail
+
+          if [[ -z "${SERVER_URL:-}" ]]; then
+            echo "::error::Required GitHub secret SERVER_URL is not configured."
+            exit 1
           fi
+
+          base_url="${SERVER_URL%/}"
+          if [[ "$base_url" != https://* ]]; then
+            echo "::error::SERVER_URL must use HTTPS."
+            exit 1
+          fi
+
+          echo "Sending keep-alive ping."
+          curl \
+            --fail \
+            --silent \
+            --show-error \
+            --connect-timeout 10 \
+            --max-time 45 \
+            --retry 3 \
+            --retry-delay 5 \
+            --retry-max-time 180 \
+            --retry-all-errors \
+            --output /dev/null \
+            "${base_url}/ping"
+          echo "Keep-alive ping completed successfully."

@@ -64,7 +64,36 @@ function findActionData(value, prefix) {
   return null;
 }
 
-function createBot({ line, stateFilePath, config = BASE_CONFIG, env, services = {}, httpClient } = {}) {
+function createSchedulerMock() {
+  const jobs = [];
+  return {
+    jobs,
+    schedule(expression, callback, options) {
+      const job = {
+        expression,
+        callback,
+        options,
+        stopped: false,
+        stop() {
+          this.stopped = true;
+        }
+      };
+      jobs.push(job);
+      return job;
+    }
+  };
+}
+
+function createBot({
+  line,
+  stateFilePath,
+  config = BASE_CONFIG,
+  env,
+  services = {},
+  httpClient,
+  now = () => new Date('2026-06-30T05:00:00.000Z'),
+  scheduler
+} = {}) {
   return createSecretaryBot({
     config,
     env,
@@ -73,7 +102,8 @@ function createBot({ line, stateFilePath, config = BASE_CONFIG, env, services = 
     lineContentClient: {},
     webhookMiddleware: (req, res, next) => next(),
     httpClient,
-    now: () => new Date('2026-06-30T05:00:00.000Z'),
+    now,
+    scheduler,
     services: {
       ensureMemoryStorageReady: () => {},
       getMemoryContext: () => 'ยังไม่มีข้อมูลระยะยาวที่บันทึกไว้',
@@ -135,6 +165,58 @@ test('all LINE users share the same Calendar', async (t) => {
 
   assert.equal(createCalls, 1);
   assert.equal(line.replies[0].messages[0].type, 'flex');
+});
+
+test('concurrent webhook redelivery stays deduplicated after a bot restart', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const stateFilePath = path.join(directory, 'state.json');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  let createCalls = 0;
+  let releaseCreate;
+  let createStartedResolve;
+  const createStarted = new Promise(resolve => {
+    createStartedResolve = resolve;
+  });
+  const services = {
+    listEvents: async () => [],
+    createEvent: async () => {
+      createCalls++;
+      createStartedResolve();
+      await new Promise(resolve => {
+        releaseCreate = resolve;
+      });
+      return { htmlLink: 'https://calendar.test/deduplicated-event' };
+    }
+  };
+  const originalEvent = {
+    ...textEvent('เพิ่มนัด วันที่ 15 ประชุม เวลา 10.00-11.00'),
+    webhookEventId: 'webhook-event-calendar-1',
+    deliveryContext: { isRedelivery: false }
+  };
+
+  const firstLine = createLineMock();
+  const firstBot = createBot({ line: firstLine, stateFilePath, services });
+  const firstHandling = firstBot.handleEvent(originalEvent);
+  await createStarted;
+  const concurrentRedelivery = firstBot.handleEvent({
+    ...originalEvent,
+    replyToken: 'concurrent-redelivery-token',
+    deliveryContext: { isRedelivery: true }
+  });
+  releaseCreate();
+  await Promise.all([firstHandling, concurrentRedelivery]);
+
+  const secondLine = createLineMock();
+  const secondBot = createBot({ line: secondLine, stateFilePath, services });
+  await secondBot.handleEvent({
+    ...originalEvent,
+    replyToken: 'redelivered-reply-token',
+    deliveryContext: { isRedelivery: true }
+  });
+
+  assert.equal(createCalls, 1);
+  assert.equal(firstLine.replies.length, 1);
+  assert.equal(secondLine.replies.length, 0);
 });
 
 test('LINE users automatically see only pending Notion tasks matching their identity', async (t) => {
@@ -608,6 +690,138 @@ test('daily summary remains deduplicated after a bot restart', async (t) => {
   assert.equal(secondLine.pushes.length, 0);
 });
 
+test('startup catches up a missed morning summary once across restarts', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const stateFilePath = path.join(directory, 'state.json');
+  const bots = [];
+  t.after(async () => {
+    for (const bot of bots) await bot.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const morningNow = () => new Date('2026-06-30T02:15:00.000Z');
+
+  const firstLine = createLineMock();
+  const firstBot = createBot({
+    line: firstLine,
+    stateFilePath,
+    now: morningNow,
+    scheduler: createSchedulerMock()
+  });
+  bots.push(firstBot);
+  await firstBot.start(0);
+  assert.equal(firstLine.pushes.length, 1);
+  await firstBot.stop();
+
+  const secondLine = createLineMock();
+  const secondBot = createBot({
+    line: secondLine,
+    stateFilePath,
+    now: morningNow,
+    scheduler: createSchedulerMock()
+  });
+  bots.push(secondBot);
+  await secondBot.start(0);
+
+  assert.equal(secondLine.pushes.length, 0);
+});
+
+test('startup does not send a stale daily summary at or after noon in Bangkok', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const line = createLineMock();
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    now: () => new Date('2026-06-30T05:00:00.000Z'),
+    scheduler: createSchedulerMock()
+  });
+  t.after(async () => {
+    await bot.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  await bot.start(0);
+
+  assert.equal(line.pushes.length, 0);
+});
+
+test('cron jobs use no-overlap scheduling and skip an in-flight summary run', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const scheduler = createSchedulerMock();
+  const line = createLineMock();
+  let releaseProfile;
+  let profileStartedResolve;
+  const profileStarted = new Promise(resolve => {
+    profileStartedResolve = resolve;
+  });
+  line.client.getProfile = async () => {
+    profileStartedResolve();
+    return new Promise(resolve => {
+      releaseProfile = resolve;
+    });
+  };
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    scheduler
+  });
+  t.after(async () => {
+    await bot.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  await bot.start(0);
+  const summaryJob = scheduler.jobs.find(job => job.expression === '0 8 * * *');
+
+  const firstRun = summaryJob.callback();
+  await profileStarted;
+  const overlappingRun = await summaryJob.callback();
+  releaseProfile({ displayName: 'เจ้านาย' });
+
+  assert.equal(overlappingRun, false);
+  assert.equal(await firstRun, true);
+  assert.equal(line.pushes.length, 1);
+  assert.equal(scheduler.jobs.length, 2);
+  for (const job of scheduler.jobs) {
+    assert.deepEqual(job.options, {
+      timezone: 'Asia/Bangkok',
+      noOverlap: true
+    });
+  }
+});
+
+test('a failed cron summary is logged, releases its lock, and can retry', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
+  const scheduler = createSchedulerMock();
+  const line = createLineMock();
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => {
+    errors.push(args);
+  });
+  let pushAttempts = 0;
+  line.client.pushMessage = async (request, retryKey) => {
+    pushAttempts++;
+    if (pushAttempts === 1) throw new Error('simulated LINE failure');
+    line.pushes.push({ request, retryKey });
+    return {};
+  };
+  const bot = createBot({
+    line,
+    stateFilePath: path.join(directory, 'state.json'),
+    scheduler
+  });
+  t.after(async () => {
+    await bot.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  await bot.start(0);
+  const summaryJob = scheduler.jobs.find(job => job.expression === '0 8 * * *');
+
+  assert.equal(await summaryJob.callback(), false);
+  assert.equal(await summaryJob.callback(), true);
+  assert.equal(pushAttempts, 2);
+  assert.equal(line.pushes.length, 1);
+  assert.ok(errors.some(args => String(args[0]).includes('[CRON DAILY SUMMARY ERROR]')));
+});
+
 test('daily summary syncs LINE friends and keeps each Notion summary private', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-integration-'));
   const stateFilePath = path.join(directory, 'state.json');
@@ -740,6 +954,7 @@ test('startup validates Notion before serving traffic', async (t) => {
     lineClient: line.client,
     lineContentClient: {},
     webhookMiddleware: (req, res, next) => next(),
+    now: () => new Date('2026-06-30T05:00:00.000Z'),
     services: {
       ensureMemoryStorageReady: () => {},
       ensureNotionUserIdentityProperty: async () => {
@@ -814,7 +1029,8 @@ test('production startup and taught memory work with Upstash persistence', async
     stateStore: new UpstashRuntimeStateStore(redis),
     lineClient: line.client,
     lineContentClient: {},
-    webhookMiddleware: (req, res, next) => next()
+    webhookMiddleware: (req, res, next) => next(),
+    now: () => new Date('2026-06-30T05:00:00.000Z')
   });
   t.after(() => bot.stop());
 

@@ -1,9 +1,9 @@
 # Secretary Bot — Project Handoff
 
-อัปเดตล่าสุด: 5 กรกฎาคม 2026
+อัปเดตล่าสุด: 28 กรกฎาคม 2026
 Git root: `/Users/zoyoozau/Documents/web/test/secretary-bot`
-Branch/ฐานก่อนเริ่มงานรอบนี้: `main` ที่ commit `6721743`
-สถานะ: งาน P0 ฝั่งโค้ดและ Upstash backend เสร็จแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้าง; เปิด Calendar/ความจำ/ฟังก์ชันกลางให้ผู้ใช้ LINE ทุกคนร่วมกัน แยกงาน Notion ตาม LINE identity และ deploy multi-recipient daily summary/Calendar reminder ที่ commit `26c1e60` แล้ว
+ฐานก่อนเริ่มงาน reliability รอบล่าสุด: `main` ที่ commit `7becb37`
+สถานะ: งาน P0 เพิ่ม no-cost keep-alive ด้วย Cloudflare Workers Free, startup summary catch-up, cron overlap protection, webhook redelivery dedupe และ Render HTTP health check แล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้าง
 
 ## 1. เป้าหมายของผลิตภัณฑ์
 
@@ -99,7 +99,10 @@ flowchart LR
     C --> F["LINE Flex / reply / push"]
     N --> F
     M --> R
-    G["GitHub Actions / internal node-cron"] --> S["Summary + reminders per LINE user"]
+    CF["Cloudflare Worker Cron ทุก 10 นาที"] --> P["GET /ping"]
+    P --> W
+    G["GitHub Action 08:05 fallback"] --> S["Summary + reminders per LINE user"]
+    I["Internal node-cron 08:00 + startup catch-up"] --> S
     S --> C
     S --> N
     S --> F
@@ -123,8 +126,10 @@ flowchart LR
 | `lib/flex.js` | ตัวสร้าง LINE Flex Messages |
 | `lib/line.js` | LINE push และ Rich Menu setup/delete |
 | `lib/config.js` | รวม environment กับ `~/.secretary_config.json` โดย environment มีสิทธิ์สูงกว่า |
-| `.github/workflows/daily_notify.yml` | เรียกสรุป 08:00 พร้อม `CRON_SECRET` |
-| `.github/workflows/keep_alive.yml` | ping server ทุก 10 นาที |
+| `.github/workflows/daily_notify.yml` | fallback เรียกสรุป 08:05 พร้อม `CRON_SECRET` |
+| `.github/workflows/keep_alive.yml` | probe server แบบ manual เท่านั้น เพื่อไม่ใช้ GitHub Actions minutes จำนวนมาก |
+| `ops/cloudflare-keepalive.mjs` | Cloudflare Worker ที่ตรวจ `GET /ping`, retry และรองรับ scheduled event |
+| `wrangler.keepalive.jsonc` | source-of-truth สำหรับ deploy Worker และ Cron ทุก 10 นาที |
 | `test/*.test.js` | unit/integration tests โดย mock LINE, Google, Notion และ Groq |
 | `.env.example` | รายการ environment variables โดยไม่มี secret |
 
@@ -205,6 +210,14 @@ flowchart LR
 - ตอน startup และก่อน daily summary พยายามดึง friend list ทุกหน้าจาก LINE API; หาก account ใช้ endpoint นี้ไม่ได้จะ fallback เป็น subscriber ที่เก็บจาก webhook โดยไม่ทำให้บอทหยุด
 - ส่ง daily summary แยกต่อผู้รับพร้อม query Notion ตาม LINE identity และส่ง Calendar reminder ของปฏิทินกลางให้ subscriber ทุกคน โดยยัง dedupe/retry แยกต่อผู้รับ
 - เพิ่ม log แยกที่มาของ summary ระหว่าง internal 08:00 schedule กับ authorized HTTP `/trigger-summary` (บันทึก user-agent แบบจำกัดความยาวและไม่บันทึก secret)
+- สืบเหตุ outage วันที่ 24–28 กรกฎาคม: Render Oregon มี incident วันที่ 24 กรกฎาคม, service แบบ Free sleep หลังไม่มี request 15 นาที, และ GitHub workflows ทั้ง daily/keep-alive ถูกปิดแบบ manual ตั้งแต่เดือนพฤษภาคม; manual deploy วันที่ 27 กรกฎาคมใช้ commit เดิมแต่ทำให้ process/cron เริ่มใหม่ จึงกลับมาทำงานโดยไม่ใช่เพราะมี code fix
+- ย้าย recurring keep-alive ออกจาก private-repo GitHub Actions ไป Cloudflare Workers Free ทุก 10 นาที เพราะ GitHub คิดขั้นต่ำหนึ่งนาทีต่องานและรอบเดิมอาจใช้ประมาณ 4,320 นาที/เดือน; daily GitHub fallback เหลือวันละครั้ง
+- เพิ่ม startup catch-up สำหรับ daily summary ตั้งแต่ 08:00 ถึงก่อน 12:00 Asia/Bangkok โดยใช้ durable delivery dedupe เดิม จึงตามส่งได้เมื่อ process เพิ่งตื่นหรือ restart หลัง 08:00
+- เพิ่ม `noOverlap` และ application-level lock ให้ cron summary/reminders พร้อม log start/completed/error และปลด lock หลัง failure เพื่อให้รอบถัดไป retry ได้
+- dedupe LINE `webhookEventId` ผ่าน durable state และ in-flight map เพื่อรองรับ webhook redelivery โดยไม่สร้าง Calendar/Notion ซ้ำเมื่อ event เดิมประมวลผลสำเร็จแล้ว
+- เปิด Render HTTP Health Check Path เป็น `/ping`
+- อัปเดต `gaxios` เป็น 7.3.0 ผ่าน npm override รุ่น major เดิม เพื่อตัด vulnerable `rimraf/glob/minimatch/brace-expansion` chain และทำให้ production audit กลับเป็น 0 vulnerabilities
+- แก้ diagnostic Google ไม่ให้พิมพ์แม้แต่บางส่วนของ OAuth client ID/secret
 
 ## 7. สิ่งที่ยังไม่สมบูรณ์และ roadmap
 
@@ -228,6 +241,10 @@ flowchart LR
 5. หลัง follow-up deploy ต้องตรวจ `/ping` และ smoke test LINE memory/Calendar/Notion โดยไม่สร้างข้อมูลทดสอบที่ไม่จำเป็น
 6. deploy multi-recipient notification `26c1e60` ขึ้น live วันที่ 5 กรกฎาคม 2026; `/ping` ตอบ HTTP 200, Upstash memory/runtime state พร้อม และ Notion schema ผ่าน
 7. startup log ยืนยันว่า LINE followers endpoint ตอบ HTTP 403 จึง fallback เป็น webhook subscriber registry; ทุกบัญชีเก่าที่ต้องการรับแจ้งเตือนต้องส่งข้อความหรือกดปุ่มกับบอทอย่างน้อยหนึ่งครั้งหลัง deploy นี้
+8. วันที่ 28 กรกฎาคม 2026 สร้าง `secretary-bot-keepalive` บน Cloudflare Workers แผน Free, ตั้ง Cron `*/10 * * * *`, deploy source ตรงกับ `ops/cloudflare-keepalive.mjs` และทดสอบทั้ง `GET /health` กับ scheduled handler ผ่าน
+9. Render ตั้ง Health Check Path เป็น `/ping`; Cloudflare Worker และ Render `/ping` ตอบ HTTP 200 หลัง deploy
+10. GitHub keep-alive workflow ต้องคงเป็น manual-only; เปิด scheduled daily workflow เพียงวันละครั้งหลัง merge เพื่อคุม Actions usage
+11. LINE Developers Console ยังต้อง sign in เพื่อยืนยัน/เปิด webhook redelivery; ฝั่งโค้ดรองรับ dedupe แล้ว แต่ห้ามอ้างว่า setting ภายนอกเปิดแล้วจนกว่าจะตรวจใน console
 
 ### P1 — เลขาที่วางแผนการเดินทางจริง
 
@@ -269,8 +286,11 @@ npm start
 ผลตรวจล่าสุด:
 
 - `npm run check` ผ่าน
-- `npm test` ผ่าน 56/56
+- `npm test` ผ่าน 64/64
 - `npm audit --omit=dev` พบ 0 vulnerabilities
+- Cloudflare Worker `GET /health` เรียก Render `/ping` จริงและตอบ HTTP 200
+- Cloudflare scheduled handler ถูก trigger จาก dashboard และจบโดยไม่มี error
+- Google OAuth token refresh และ Calendar list แบบ read-only ผ่านหลัง gaxios override โดยไม่พิมพ์ค่า credential
 - หลังแก้ Notion nested filter รอบนี้ รัน `npm run check`, `npm test` และ `npm audit --omit=dev` ผ่านทั้งหมด
 - หลังเพิ่ม multi-recipient notification รอบนี้ รัน `npm run check`, `npm test` และ `npm audit --omit=dev` ผ่านทั้งหมด
 - integration test เปิด server ชั่วคราวหลังผ่าน Notion startup validation และตรวจ `GET /ping` ได้ `pong` แล้วปิด server
@@ -287,8 +307,10 @@ npm start
 - หากมีคนชื่อเล่น LINE ซ้ำกัน ควรใช้ `LINE_NOTION_USER_MAP` ชั่วคราวเพื่อระบุค่า `Author` ของงานเก่าให้ต่างกันก่อน migration; หลังมี `LINE User ID` แล้วชื่อเล่นซ้ำหรือเปลี่ยนชื่อไม่มีผล
 - daily summary และ Calendar reminder อัตโนมัติ push แยกรายผู้รับจาก durable subscriber registry; summary กรอง Notion ด้วย LINE ID ของผู้รับและใช้ Calendar กลาง
 - Notion reminder ส่งไป `LINE User ID` ของเจ้าของงานแต่ละรายการ งาน legacy ที่ยังไม่มี ID จะยังไม่เตือนจนกว่าเจ้าของงานจะถามงานค้างเพื่อให้ระบบ migrate identity
-- มีทั้ง internal node-cron เวลา 08:00 และ GitHub Action เวลาเดียวกัน; Upstash state กับ LINE retry key ป้องกัน summary/reminder ซ้ำหลัง restart
-- เจ้าของใช้ external ping ทุกนาทีเพื่อไม่ให้ Render Free sleep; workflow ใน repo ping ทุก 10 นาทีด้วย
+- มี internal node-cron เวลา 08:00, startup catch-up ถึงก่อน 12:00 และ GitHub Action fallback เวลา 08:05; Upstash state กับ LINE retry key ป้องกัน summary/reminder ซ้ำหลัง restart
+- recurring keep-alive ใช้ Cloudflare Worker `secretary-bot-keepalive` บนแผน Free ทุก 10 นาที; private-repo GitHub keep-alive เป็น manual-only เพื่อไม่เสี่ยงเกิน Actions quota
+- Cloudflare Worker Free มีโควตา 100,000 requests/วันและบัญชีนี้ยืนยันว่าอยู่แผน $0 ณ วันที่ 28 กรกฎาคม 2026; keep-alive ใช้ประมาณ 144 scheduled invocations/วัน แต่ต้องตรวจเงื่อนไข/โควตาอีกครั้งหาก Cloudflare เปลี่ยนแผน
+- Render Health Check Path คือ `/ping`; health check ช่วย restart instance ที่ค้าง แต่ recurring Cloudflare request เป็นตัวป้องกัน Free instance sleep
 - Render Application log วันที่ 5 กรกฎาคม 2026 แสดง summary เริ่มตรง 08:00:00; โค้ด internal node-cron เป็นแหล่งเรียกที่ยืนยันได้ ส่วน Render Free ไม่เปิด Request logs จึงยังระบุชื่อเว็บภายนอกจากย้อนหลังไม่ได้ หลัง deploy log ใหม่จะแยก internal trigger และ HTTP user-agent ได้
 - LINE endpoint สำหรับดึง friend IDs ทั้งหมดจำกัดเฉพาะ verified/premium account; ถ้า production account ไม่มีสิทธิ์ เพื่อนเดิมที่ยังไม่อยู่ใน registry ต้องส่งข้อความหรือกดปุ่มกับบอทหนึ่งครั้งหลัง deploy
 - Render Free ยังอาจ restart ได้ทุกเมื่อและไม่มี SLA แต่ memory/confirmation จะไม่หายเพราะอยู่ใน Upstash

@@ -2,12 +2,6 @@ require('dotenv').config();
 const { google } = require('googleapis');
 const { getConfig } = require('./lib/config');
 
-function redact(value) {
-  if (!value) return '(missing)';
-  const text = String(value);
-  return text.length <= 8 ? '********' : `${text.slice(0, 4)}…${text.slice(-4)}`;
-}
-
 async function check() {
   console.log('--- GOOGLE CALENDAR DIAGNOSTIC ---');
   
@@ -22,8 +16,7 @@ async function check() {
     return;
   }
 
-  console.log(`Checking Client ID: ${redact(clientId)}`);
-  console.log(`Checking Client Secret: ${redact(clientSecret)}`);
+  console.log('Google OAuth client ID and secret are configured.');
 
   const oAuth2Client = new google.auth.OAuth2(clientId, clientSecret, 'http://127.0.0.1');
   oAuth2Client.setCredentials(tokens);

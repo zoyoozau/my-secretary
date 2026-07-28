@@ -53,6 +53,7 @@ const stateStore = options.stateStore || createRuntimeStateStore({
   env: runtimeEnv,
   filePath: options.stateFilePath
 });
+const scheduler = options.scheduler || cron;
 const httpClient = options.httpClient || axios;
 const clock = options.now || (() => new Date());
 const computeTravelPlan = services.computeTravelPlan || travelService.createGoogleRoutesService({
@@ -61,6 +62,12 @@ const computeTravelPlan = services.computeTravelPlan || travelService.createGoog
   now: clock
 }).computeTravelPlan;
 const BANGKOK_TIME_ZONE = 'Asia/Bangkok';
+const DAILY_SUMMARY_CATCH_UP_START = '08:00';
+const DAILY_SUMMARY_CATCH_UP_END = '12:00';
+
+function getErrorMessage(error) {
+  return error && error.message ? error.message : String(error);
+}
 
 function getBangkokDayRange(targetDate = clock()) {
   const date = formatInTimeZone(targetDate, BANGKOK_TIME_ZONE, 'yyyy-MM-dd');
@@ -1014,7 +1021,60 @@ app.post('/webhook', webhookMiddleware, (req, res) => {
   });
 });
 
+const webhookEventsInFlight = new Map();
+
+function webhookEventDeliveryKey(webhookEventId) {
+  const digest = crypto.createHash('sha256').update(String(webhookEventId)).digest('hex');
+  return `webhook:${digest}`;
+}
+
 async function handleEvent(event) {
+  if (!event || !event.webhookEventId) return handleEventOnce(event);
+
+  const deliveryKey = webhookEventDeliveryKey(event.webhookEventId);
+  if (webhookEventsInFlight.has(deliveryKey)) {
+    await webhookEventsInFlight.get(deliveryKey);
+    return;
+  }
+
+  try {
+    const prepared = await stateStore.prepareDelivery(deliveryKey);
+    if (prepared.alreadySent) {
+      console.log('[WEBHOOK]: Skipped an already processed event.');
+      return;
+    }
+  } catch (error) {
+    console.error('[WEBHOOK IDEMPOTENCY]: Could not read durable event state; processing without deduplication:', getErrorMessage(error));
+    return handleEventOnce(event);
+  }
+
+  if (webhookEventsInFlight.has(deliveryKey)) {
+    await webhookEventsInFlight.get(deliveryKey);
+    return;
+  }
+
+  const processing = Promise.resolve()
+    .then(() => handleEventOnce(event))
+    .then(async result => {
+      try {
+        await stateStore.markDeliverySent(deliveryKey);
+      } catch (error) {
+        console.error('[WEBHOOK IDEMPOTENCY]: Event completed but durable state could not be saved:', getErrorMessage(error));
+      }
+      return result;
+    });
+  webhookEventsInFlight.set(deliveryKey, processing);
+
+  try {
+    return await processing;
+  } finally {
+    if (webhookEventsInFlight.get(deliveryKey) === processing) {
+      webhookEventsInFlight.delete(deliveryKey);
+    }
+  }
+}
+
+async function handleEventOnce(event) {
   const sourceUserId = event.source && event.source.userId;
   const access = getLineUserAccess(sourceUserId);
   if (!sourceUserId) {
@@ -1734,6 +1794,49 @@ async function checkCalendarReminders() {
   }
 }
 
+function createProtectedCronTask(label, task) {
+  let activeRun = null;
+
+  return async function runProtectedCronTask(trigger) {
+    if (activeRun) {
+      console.warn(`[CRON ${label}]: Skipped overlapping ${trigger} run.`);
+      return false;
+    }
+
+    console.log(`[CRON ${label}]: Started ${trigger}.`);
+    const currentRun = Promise.resolve()
+      .then(task)
+      .then(() => {
+        console.log(`[CRON ${label}]: Completed ${trigger}.`);
+        return true;
+      })
+      .catch(error => {
+        console.error(`[CRON ${label} ERROR]: ${trigger} failed:`, getErrorMessage(error));
+        return false;
+      });
+    activeRun = currentRun;
+
+    try {
+      return await currentRun;
+    } finally {
+      if (activeRun === currentRun) activeRun = null;
+    }
+  };
+}
+
+function isWithinDailySummaryCatchUpWindow(targetDate = clock()) {
+  const bangkokTime = formatInTimeZone(targetDate, BANGKOK_TIME_ZONE, 'HH:mm');
+  return bangkokTime >= DAILY_SUMMARY_CATCH_UP_START && bangkokTime < DAILY_SUMMARY_CATCH_UP_END;
+}
+
+const runDailySummaryCron = createProtectedCronTask('DAILY SUMMARY', sendPushSummary);
+const runReminderCron = createProtectedCronTask('REMINDERS', async () => {
+  await Promise.all([
+    checkNotionReminders(),
+    checkCalendarReminders()
+  ]);
+});
+
 let server = null;
 let scheduledJobs = [];
 
@@ -1765,17 +1868,23 @@ async function start(port = runtimeEnv.PORT || 3000) {
     server.once('error', reject);
   });
   scheduledJobs = [
-    cron.schedule('0 8 * * *', async () => {
+    scheduler.schedule('0 8 * * *', () => {
       console.log('[SUMMARY TRIGGER]: Internal 08:00 Asia/Bangkok schedule.');
-      await sendPushSummary();
-    }, { timezone: BANGKOK_TIME_ZONE }),
-    cron.schedule('* * * * *', async () => {
-      await checkNotionReminders();
-      await checkCalendarReminders();
-    }, { timezone: BANGKOK_TIME_ZONE })
+      return runDailySummaryCron('internal 08:00 schedule');
+    }, { timezone: BANGKOK_TIME_ZONE, noOverlap: true }),
+    scheduler.schedule('* * * * *', () => (
+      runReminderCron('one-minute schedule')
+    ), { timezone: BANGKOK_TIME_ZONE, noOverlap: true })
   ];
-  void syncLineFollowers();
   console.log(`Server is running on port ${server.address().port}`);
+
+  if (isWithinDailySummaryCatchUpWindow()) {
+    console.log(`[SUMMARY TRIGGER]: Startup catch-up within ${DAILY_SUMMARY_CATCH_UP_START}-${DAILY_SUMMARY_CATCH_UP_END} ${BANGKOK_TIME_ZONE}.`);
+    await runDailySummaryCron('startup catch-up');
+  } else {
+    void syncLineFollowers();
+  }
+
   return server;
 }
 

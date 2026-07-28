@@ -1,23 +1,58 @@
-name: Daily Moo Notification (08:00 AM)
+name: Daily Moo Notification (after 08:00 ICT)
 
 on:
   schedule:
-    # 08:00 AM Thai Time (GMT+7) is 01:00 UTC
-    - cron: '0 1 * * *'
+    # 08:05 ICT is 01:05 UTC. Avoid the top-of-hour GitHub Actions queue.
+    # The app's own 08:00 scheduler remains primary; this is the free fallback.
+    - cron: '5 1 * * *'
   workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: daily-moo-notification
+  cancel-in-progress: false
 
 jobs:
   notify:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Trigger Daily Summary
+        shell: bash
         env:
           SERVER_URL: ${{ secrets.SERVER_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
-          if [ -z "$SERVER_URL" ] || [ -z "$CRON_SECRET" ]; then
-            echo "❌ SERVER_URL or CRON_SECRET is not set in GitHub Secrets!"
+          set -Eeuo pipefail
+
+          if [[ -z "${SERVER_URL:-}" ]]; then
+            echo "::error::Required GitHub secret SERVER_URL is not configured."
             exit 1
           fi
-          echo "Triggering summary at $SERVER_URL/trigger-summary"
-          curl -f -H "x-cron-secret: $CRON_SECRET" "$SERVER_URL/trigger-summary"
+          if [[ -z "${CRON_SECRET:-}" ]]; then
+            echo "::error::Required GitHub secret CRON_SECRET is not configured."
+            exit 1
+          fi
+
+          base_url="${SERVER_URL%/}"
+          if [[ "$base_url" != https://* ]]; then
+            echo "::error::SERVER_URL must use HTTPS."
+            exit 1
+          fi
+
+          echo "Triggering the daily-summary fallback."
+          curl \
+            --fail \
+            --silent \
+            --show-error \
+            --connect-timeout 10 \
+            --max-time 45 \
+            --retry 4 \
+            --retry-delay 5 \
+            --retry-max-time 240 \
+            --retry-all-errors \
+            --header "x-cron-secret: ${CRON_SECRET}" \
+            --output /dev/null \
+            "${base_url}/trigger-summary"
+          echo "Daily-summary fallback completed successfully."
