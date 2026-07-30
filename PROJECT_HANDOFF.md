@@ -1,10 +1,10 @@
 # Secretary Bot — Project Handoff
 
-อัปเดตล่าสุด: 28 กรกฎาคม 2026
+อัปเดตล่าสุด: 30 กรกฎาคม 2026
 Git root: `/Users/zoyoozau/Documents/web/test/secretary-bot`
 ฐานก่อนเริ่มงาน reliability รอบล่าสุด: `main` ที่ commit `7becb37`
 production reliability deploy แล้วที่ `main` commit `9b2332f` ผ่าน PR #1
-สถานะ: งาน P0 เพิ่ม no-cost keep-alive ด้วย Cloudflare Workers Free, startup summary catch-up, cron overlap protection, webhook event dedupe และ Render HTTP health check แล้ว; LINE webhook หลักเปิดใช้งานและทดสอบถึง Render ผ่าน ส่วน setting `Webhook redelivery` ภายนอกยังยืนยันไม่ได้เพราะหน้า channel ใน LINE Developers Console ตอบ 404; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้าง
+สถานะ: งาน P0 เพิ่ม no-cost keep-alive ด้วย Cloudflare Workers Free, startup summary catch-up, cron overlap protection, webhook event dedupe และ Render HTTP health check แล้ว; LINE webhook หลักกับ `Webhook redelivery` เปิดใช้งานและ Verify ถึง Render ผ่านแล้ว; P1 ระยะแรกสำหรับวางแผนการเดินทางด้วย Google Maps Routes API พร้อม deploy; เริ่ม P3 แล้วด้วย Project Brief งานชุมชนแบบมีโครงสร้าง
 
 ## 1. เป้าหมายของผลิตภัณฑ์
 
@@ -160,7 +160,7 @@ flowchart LR
 
 `GEMINI_API_KEY` ที่อาจยังอยู่ใน `.env` เป็นค่า legacy และโค้ด runtime ปัจจุบันไม่ได้ใช้
 
-### Production reliability/notification setup ณ 28 กรกฎาคม 2026
+### Production reliability/notification setup (ตั้งค่า 28 กรกฎาคม และยืนยัน LINE redelivery 30 กรกฎาคม 2026)
 
 การตั้งค่าชุดนี้ออกแบบให้ไม่มี recurring service ใหม่ที่เสียเงิน และให้มีหลายชั้นป้องกันแทนการพึ่ง process เดียว:
 
@@ -203,8 +203,10 @@ flowchart LR
 - Provider คือ `เลขา` และ Messaging API channel คือ `เลขาหมู`
 - วันที่ 28 กรกฎาคม 2026 ตรวจผ่าน Messaging API ทางการแล้วว่า webhook endpoint ถูกตั้งเป็น `https://my-secretary-vila.onrender.com/webhook` และ `active=true` (`Use webhook` เปิดอยู่)
 - ยิง `POST /v2/bot/channel/webhook/test` จาก LINE Platform ถึง production แล้วได้ `success=true`, target HTTP 200, reason `OK`
-- หน้า channel ใน LINE Developers Console ตอบ 404 แม้ provider ยังแสดง channel และสิทธิ์ Admin จึงยังยืนยันหรือเปิด setting `Webhook redelivery` จาก UI ไม่ได้
-- ห้ามอ้างว่า `Webhook redelivery` เปิดแล้วจนกว่าจะเห็น toggle ใน Messaging API tab; ฝั่งโค้ดรองรับ `webhookEventId`/`deliveryContext.isRedelivery` และมี integration test ป้องกัน event ซ้ำแล้ว
+- วันที่ 30 กรกฎาคม 2026 หน้า channel ใน LINE Developers Console กลับมาเข้าได้แล้ว และเปิด `Webhook redelivery` หลังยืนยันคำเตือนเรื่อง event ซ้ำ/ลำดับ event
+- หลังเปิด redelivery กด `Verify` ใน Messaging API tab แล้ว LINE แสดง `Success`; สถานะสุดท้ายคือ `Use webhook=true` และ `Webhook redelivery=true`
+- `Error statistics aggregation` ยังปิดอยู่; ไม่กระทบการรับ webhook หรือ redelivery
+- ฝั่งโค้ดรองรับ `webhookEventId`/`deliveryContext.isRedelivery` และมี integration test ป้องกัน event ซ้ำแล้ว
 
 ### Notion database schema ที่โค้ดคาดหวัง
 
@@ -291,7 +293,7 @@ flowchart LR
 8. วันที่ 28 กรกฎาคม 2026 สร้าง `secretary-bot-keepalive` บน Cloudflare Workers แผน Free, ตั้ง Cron `*/10 * * * *`, deploy source ตรงกับ `ops/cloudflare-keepalive.mjs` และทดสอบทั้ง `GET /health` กับ scheduled handler ผ่าน
 9. Render ตั้ง Health Check Path เป็น `/ping`; Cloudflare Worker และ Render `/ping` ตอบ HTTP 200 หลัง deploy
 10. GitHub workflows เปิดใช้งานแล้ว: daily schedule วันละครั้งเวลา 08:05 และ keep-alive เป็น manual-only; manual run หลัง merge ผ่านทั้งสองงาน
-11. LINE webhook endpoint ตรง production, `Use webhook` เปิด และ official webhook test ได้ HTTP 200 แล้ว; หน้า channel ใน LINE Developers Console ยังตอบ 404 จึงยืนยัน `Webhook redelivery` toggle ไม่ได้
+11. LINE webhook endpoint ตรง production, `Use webhook` และ `Webhook redelivery` เปิดแล้ว; official API test ได้ HTTP 200 และ Verify ใน LINE Developers Console แสดง `Success`
 
 ### P1 — เลขาที่วางแผนการเดินทางจริง
 
@@ -339,6 +341,7 @@ npm start
 - Cloudflare scheduled handler ถูก trigger จาก dashboard และจบโดยไม่มี error
 - Google OAuth token refresh และ Calendar list แบบ read-only ผ่านหลัง gaxios override โดยไม่พิมพ์ค่า credential
 - LINE Messaging API ยืนยัน webhook endpoint/active state และ webhook test จาก LINE Platform ถึง Render ได้ HTTP 200
+- วันที่ 30 กรกฎาคม 2026 เปิด LINE `Webhook redelivery` แล้วและ Verify จาก LINE Developers Console ได้ `Success`; durable `webhookEventId` dedupe tests ผ่านอยู่แล้ว
 - GitHub Actions manual smoke test หลัง merge ผ่านทั้ง Daily Notification และ Manual Keep Alive Probe; Render log แสดง daily summary ประมวลผลผู้รับ 2 รายโดยไม่มี delivery error
 - หลังแก้ Notion nested filter รอบนี้ รัน `npm run check`, `npm test` และ `npm audit --omit=dev` ผ่านทั้งหมด
 - หลังเพิ่ม multi-recipient notification รอบนี้ รัน `npm run check`, `npm test` และ `npm audit --omit=dev` ผ่านทั้งหมด
@@ -350,7 +353,7 @@ npm start
 
 - host ยืนยันแล้วว่าเป็น Render Free และ repo ไม่มี `render.yaml`; การตั้งค่าอยู่ใน dashboard
 - LINE webhook ชี้มาที่ `https://my-secretary-vila.onrender.com/webhook`, `Use webhook` เปิด และ official test ได้ HTTP 200 ณ วันที่ 28 กรกฎาคม 2026
-- `Webhook redelivery` ยังเป็นสถานะไม่ยืนยัน เนื่องจากหน้า channel ใน LINE Developers Console ตอบ 404; ห้ามเปลี่ยนสถานะในเอกสารจนกว่าจะตรวจ toggle ได้
+- `Webhook redelivery` เปิดและ Verify ได้ `Success` ณ วันที่ 30 กรกฎาคม 2026; หากปิดในอนาคตต้องบันทึกสาเหตุและทดสอบใหม่
 - `GET /ping` เป็น health/keep-alive endpoint สาธารณะและไม่เปลี่ยนข้อมูล
 - `GET /trigger-summary` เปลี่ยนข้อมูลภายนอก (ส่ง LINE push) และ production ต้องส่ง header `x-cron-secret`
 - ไม่ต้องตั้ง user map สำหรับ flow ปกติ ผู้ใช้เพียงเพิ่มบอทและถาม “งานค้างของฉัน” ระบบจะใช้ LINE account เดียวกันข้ามอุปกรณ์; งานเก่าควรมี `Author` ตรงกับชื่อเล่นในการจับคู่ครั้งแรก
