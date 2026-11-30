@@ -1647,7 +1647,31 @@ async function deliverPushOnce(deliveryKey, buildRequest) {
   }
 }
 
+const shouldBridgeToLinedyV2 = Boolean(
+  runtimeEnv.LINEDY_V2_WAKE_URL ||
+  runtimeEnv.RENDER ||
+  (!options.lineClient && runtimeEnv.NODE_ENV === 'production')
+);
+
+async function tryDelegateToLinedyV2() {
+  if (!shouldBridgeToLinedyV2) return false;
+  const wakeUrl = runtimeEnv.LINEDY_V2_WAKE_URL || 'https://linedy-biz-app-production.up.railway.app/api/diagnostics/wake';
+  try {
+    const res = await httpClient.get(wakeUrl, { timeout: 25000 });
+    if (res && res.status >= 200 && res.status < 300) {
+      return true;
+    }
+  } catch (err) {
+    console.warn('[LINEDY V2 BRIDGE WARN]:', getErrorMessage(err));
+  }
+  return false;
+}
+
 async function sendPushSummary() {
+  if (await tryDelegateToLinedyV2()) {
+    console.log('[DAILY SUMMARY]: Delegated 08:00 briefing to Linedy Biz V2 wake hook.');
+    return true;
+  }
   const summaryDate = formatInTimeZone(clock(), BANGKOK_TIME_ZONE, 'yyyy-MM-dd');
   const recipients = await getNotificationRecipients({ syncFollowers: true });
   let sentAny = false;
@@ -1761,6 +1785,7 @@ async function checkNotionReminders() {
 
 async function checkCalendarReminders() {
   try {
+    if (shouldBridgeToLinedyV2) return;
     if (!config || !config.googleTokens) return;
     const events = await listUpcomingEvents();
     const recipients = await getNotificationRecipients();
